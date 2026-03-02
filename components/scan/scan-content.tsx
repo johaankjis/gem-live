@@ -17,6 +17,9 @@ import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
 import { cn } from "@/lib/utils"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import { toast } from "@/hooks/use-toast"
+import type { ClothingItem } from "@/lib/data"
 
 const detectedItems = [
   {
@@ -47,11 +50,27 @@ const detectedItems = [
 
 type ProcessingStep = "idle" | "detecting" | "tagging" | "categorizing" | "done"
 
+function toCategory(value: string): ClothingItem["category"] {
+  if (value === "Top") return "Tops"
+  if (value === "Bottom") return "Bottoms"
+  if (value === "Shoe") return "Shoes"
+  if (value === "Jacket") return "Outerwear"
+  if (value === "Accessory") return "Accessories"
+  if (value === "Tops" || value === "Bottoms" || value === "Shoes" || value === "Outerwear" || value === "Accessories") {
+    return value
+  }
+
+  return "Tops"
+}
+
 export function ScanContent() {
+  const { addItems } = useClosetCopilot()
   const [step, setStep] = useState<ProcessingStep>("idle")
   const [items, setItems] = useState(detectedItems)
+  const [saved, setSaved] = useState(false)
 
   const startProcessing = () => {
+    setSaved(false)
     setStep("detecting")
     setTimeout(() => setStep("tagging"), 1200)
     setTimeout(() => setStep("categorizing"), 2400)
@@ -64,6 +83,40 @@ export function ScanContent() {
         item.id === id ? { ...item, approved: !item.approved } : item
       )
     )
+  }
+
+  const saveApprovedItems = () => {
+    const approved = items.filter((item) => item.approved)
+    if (approved.length === 0) {
+      toast({
+        title: "No items selected",
+        description: "Approve at least one item before saving.",
+      })
+      return
+    }
+
+    const today = new Date().toISOString().slice(0, 10)
+    const generatedItems: ClothingItem[] = approved.map((item, index) => ({
+      id: `scan-${Date.now()}-${index}`,
+      name: item.name,
+      category: toCategory(item.category),
+      colors: [item.color],
+      material: "Unknown",
+      warmth: item.category === "Outerwear" ? 7 : item.category === "Shoes" ? 3 : 5,
+      formality: item.category === "Shoes" ? 5 : item.category === "Outerwear" ? 6 : 4,
+      tags: ["scanned", "ai-detected"],
+      wearCount: 0,
+      lastWorn: today,
+      image: "/placeholder.jpg",
+      season: "All",
+    }))
+
+    addItems(generatedItems)
+    setSaved(true)
+    toast({
+      title: "Closet updated",
+      description: `Saved ${generatedItems.length} items to your wardrobe.`,
+    })
   }
 
   return (
@@ -198,9 +251,11 @@ export function ScanContent() {
                 ))}
               </div>
 
-              <Button className="w-full gap-1.5">
+              <Button className="w-full gap-1.5" onClick={saveApprovedItems} disabled={saved}>
                 <Check className="size-3.5" />
-                Save {items.filter((i) => i.approved).length} items to Closet
+                {saved
+                  ? "Saved to Closet"
+                  : `Save ${items.filter((i) => i.approved).length} items to Closet`}
               </Button>
             </div>
           )}

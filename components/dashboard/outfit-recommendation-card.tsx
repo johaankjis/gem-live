@@ -4,24 +4,21 @@ import { Bookmark, ArrowLeftRight, Check } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import type { ClothingItem } from "@/lib/data"
+import type { OutfitRecommendation } from "@/lib/wardrobe-intelligence"
 
-type OutfitItem = {
-  type: string
-  item: ClothingItem
-}
-
-type Recommendation = {
-  name: string
-  chips: string[]
-  items: OutfitItem[]
+type OutfitRecommendationCardProps = {
+  recommendation: OutfitRecommendation
+  onWear?: () => void
+  onSave?: () => void
+  onSwap?: () => void
 }
 
 export function OutfitRecommendationCard({
   recommendation,
-}: {
-  recommendation: Recommendation
-}) {
+  onWear,
+  onSave,
+  onSwap,
+}: OutfitRecommendationCardProps) {
   return (
     <Card className="group hover:shadow-md transition-shadow">
       <CardHeader className="pb-2">
@@ -32,9 +29,14 @@ export function OutfitRecommendationCard({
               {chip}
             </Badge>
           ))}
+          <Badge variant="outline" className="text-[11px] font-normal">
+            {recommendation.confidence}% confidence
+          </Badge>
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
+        <p className="text-xs text-muted-foreground leading-relaxed">{recommendation.reasoning}</p>
+
         {/* Outfit collage placeholder */}
         <div className="grid grid-cols-2 gap-1.5">
           {recommendation.items.map((entry) => (
@@ -43,7 +45,7 @@ export function OutfitRecommendationCard({
               className="aspect-square rounded-lg bg-secondary/60 flex flex-col items-center justify-center gap-1 p-2"
             >
               <div className="size-8 rounded-md bg-muted" />
-              <span className="text-[10px] text-muted-foreground font-medium">
+              <span className="text-[10px] text-muted-foreground font-medium text-center line-clamp-2">
                 {entry.item.name}
               </span>
             </div>
@@ -91,15 +93,15 @@ export function OutfitRecommendationCard({
 
         {/* Actions */}
         <div className="flex items-center gap-1.5 pt-1">
-          <Button size="sm" className="flex-1 gap-1.5 text-xs h-8">
+          <Button size="sm" className="flex-1 gap-1.5 text-xs h-8" onClick={onWear}>
             <Check className="size-3" />
             Wear This
           </Button>
-          <Button size="sm" variant="outline" className="gap-1.5 text-xs h-8">
+          <Button size="sm" variant="outline" className="gap-1.5 text-xs h-8" onClick={onSwap}>
             <ArrowLeftRight className="size-3" />
             Swap
           </Button>
-          <Button size="icon-sm" variant="outline" aria-label="Save outfit">
+          <Button size="icon-sm" variant="outline" aria-label="Save outfit" onClick={onSave}>
             <Bookmark className="size-3.5" />
           </Button>
         </div>

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -17,6 +18,7 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 
 export function AppHeader() {
   const { setTheme } = useTheme()
+  const { weather } = useClosetCopilot()
 
   return (
     <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b bg-background/95 backdrop-blur-sm px-4">
@@ -32,7 +34,9 @@ export function AppHeader() {
       <div className="flex items-center gap-2 ml-auto">
         <Badge variant="secondary" className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 font-normal text-xs">
           <CloudRain className="size-3.5" />
-          <span>Atlanta &middot; 54&deg;F &middot; Light Rain</span>
+          <span>
+            {weather.city} &middot; {weather.temperatureF}&deg;F &middot; {weather.condition}
+          </span>
         </Badge>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

@@ -4,7 +4,6 @@ import { useState } from "react"
 import { Search, Plus, ScanLine, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Badge } from "@/components/ui/badge"
 import {
   Select,
   SelectContent,
@@ -13,14 +12,16 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
-import { clothingItems, type ClothingItem } from "@/lib/data"
+import type { ClothingItem } from "@/lib/data"
 import { ClothingItemCard } from "./clothing-item-card"
 import { ItemDetailDrawer } from "./item-detail-drawer"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
 const categories = ["All", "Tops", "Bottoms", "Shoes", "Outerwear", "Accessories"]
 const seasons = ["All Seasons", "Summer", "Winter"]
 
 export function ClosetContent() {
+  const { items } = useClosetCopilot()
   const [search, setSearch] = useState("")
   const [category, setCategory] = useState("All")
   const [season, setSeason] = useState("All Seasons")
@@ -28,7 +29,7 @@ export function ClosetContent() {
   const [selectedItem, setSelectedItem] = useState<ClothingItem | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
 
-  const filtered = clothingItems
+  const filtered = items
     .filter((item) => {
       const matchSearch = item.name.toLowerCase().includes(search.toLowerCase())
       const matchCategory = category === "All" || item.category === category
@@ -46,7 +47,7 @@ export function ClosetContent() {
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Closet</h1>
-          <p className="text-sm text-muted-foreground">{clothingItems.length} items in your wardrobe</p>
+          <p className="text-sm text-muted-foreground">{items.length} items in your wardrobe</p>
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" className="gap-1.5" asChild>

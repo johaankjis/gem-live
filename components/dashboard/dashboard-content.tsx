@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import Link from "next/link"
 import {
   CloudRain,
@@ -13,49 +13,59 @@ import {
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { OutfitRecommendationCard } from "./outfit-recommendation-card"
 import { AICopilotPanel } from "@/components/ai-copilot-panel"
-import { clothingItems } from "@/lib/data"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import {
+  generateOutfitRecommendations,
+  type OutfitRecommendation,
+} from "@/lib/wardrobe-intelligence"
+import { toast } from "@/hooks/use-toast"
 
 const occasions = ["Casual", "Business Casual", "Formal", "Date Night", "Gym"]
 
-const recommendations = [
-  {
-    name: "Clean Business Casual",
-    chips: ["Warm", "Rain-safe", "Smart casual"],
-    items: [
-      { type: "Top", item: clothingItems[1] },
-      { type: "Bottom", item: clothingItems[2] },
-      { type: "Shoes", item: clothingItems[9] },
-      { type: "Outerwear", item: clothingItems[7] },
-    ],
-  },
-  {
-    name: "Layered Street",
-    chips: ["Casual", "Warm", "Layered"],
-    items: [
-      { type: "Top", item: clothingItems[0] },
-      { type: "Bottom", item: clothingItems[6] },
-      { type: "Shoes", item: clothingItems[3] },
-      { type: "Outerwear", item: clothingItems[5] },
-    ],
-  },
-  {
-    name: "Smart Evening",
-    chips: ["Polished", "Date-ready", "Warm"],
-    items: [
-      { type: "Top", item: clothingItems[8] },
-      { type: "Bottom", item: clothingItems[2] },
-      { type: "Shoes", item: clothingItems[4] },
-      { type: "Outerwear", item: clothingItems[7] },
-    ],
-  },
-]
-
 export function DashboardContent() {
+  const {
+    items,
+    outfits,
+    weather,
+    wardrobeGaps,
+    styleScore,
+    saveRecommendation,
+    markOutfitWorn,
+  } = useClosetCopilot()
+
   const [selectedOccasion, setSelectedOccasion] = useState("Casual")
+  const [refreshTick, setRefreshTick] = useState(0)
+
+  const recommendations = useMemo(
+    () =>
+      generateOutfitRecommendations({
+        items,
+        occasion: selectedOccasion,
+        weather,
+        variation: refreshTick,
+      }),
+    [items, selectedOccasion, weather, refreshTick]
+  )
+
+  const handleSaveOutfit = (recommendation: OutfitRecommendation) => {
+    const saved = saveRecommendation(recommendation, selectedOccasion)
+    toast({
+      title: "Outfit saved",
+      description: `${saved.name} was added to your outfits.`,
+    })
+  }
+
+  const handleWearOutfit = (recommendation: OutfitRecommendation) => {
+    const saved = saveRecommendation(recommendation, selectedOccasion)
+    markOutfitWorn(saved.id, saved.items)
+    toast({
+      title: "Outfit logged",
+      description: `${saved.name} is marked as worn today.`,
+    })
+  }
 
   return (
     <div className="flex flex-1 h-[calc(100vh-3.5rem)]">
@@ -69,7 +79,7 @@ export function DashboardContent() {
                   Good morning, Johaan
                 </CardTitle>
                 <p className="text-muted-foreground text-sm">
-                  Here are your best outfit options for today.
+                  Real-time recommendations tuned to {selectedOccasion.toLowerCase()}.
                 </p>
               </div>
             </CardHeader>
@@ -78,39 +88,43 @@ export function DashboardContent() {
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   <Thermometer className="size-4" />
-                  <span>54&deg;F</span>
+                  <span>{weather.temperatureF}&deg;F</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   <CloudRain className="size-4" />
-                  <span>Light Rain</span>
+                  <span>{weather.condition}</span>
                 </div>
                 <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
                   <Wind className="size-4" />
-                  <span>8 mph</span>
+                  <span>{weather.windMph} mph</span>
                 </div>
               </div>
 
               {/* Occasion selector */}
               <div className="flex flex-wrap gap-1.5">
-                {occasions.map((occ) => (
+                {occasions.map((occasion) => (
                   <button
-                    key={occ}
-                    onClick={() => setSelectedOccasion(occ)}
+                    key={occasion}
+                    onClick={() => setSelectedOccasion(occasion)}
                     className={cn(
                       "px-3 py-1.5 text-xs font-medium rounded-full border transition-colors",
-                      selectedOccasion === occ
+                      selectedOccasion === occasion
                         ? "bg-primary text-primary-foreground border-primary"
                         : "bg-background text-muted-foreground border-border hover:border-foreground/20"
                     )}
                   >
-                    {occ}
+                    {occasion}
                   </button>
                 ))}
               </div>
 
               {/* Quick actions */}
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" className="gap-1.5">
+                <Button
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={() => setRefreshTick((prev) => prev + 1)}
+                >
                   <Sparkles className="size-3.5" />
                   Get Outfit Ideas
                 </Button>
@@ -139,36 +153,50 @@ export function DashboardContent() {
           {/* Outfit Recommendations */}
           <div className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight">Recommended for Today</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              {recommendations.map((rec) => (
-                <OutfitRecommendationCard key={rec.name} recommendation={rec} />
-              ))}
-            </div>
+            {recommendations.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {recommendations.map((recommendation) => (
+                  <OutfitRecommendationCard
+                    key={recommendation.id}
+                    recommendation={recommendation}
+                    onSave={() => handleSaveOutfit(recommendation)}
+                    onWear={() => handleWearOutfit(recommendation)}
+                    onSwap={() => setRefreshTick((prev) => prev + 1)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <Card className="border-dashed">
+                <CardContent className="py-8 text-sm text-muted-foreground text-center">
+                  Add more tops, bottoms, and shoes to unlock outfit recommendations.
+                </CardContent>
+              </Card>
+            )}
           </div>
 
           {/* Quick Stats */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <Card className="py-4">
               <CardContent className="text-center">
-                <p className="text-2xl font-semibold">{clothingItems.length}</p>
+                <p className="text-2xl font-semibold">{items.length}</p>
                 <p className="text-xs text-muted-foreground">Total Items</p>
               </CardContent>
             </Card>
             <Card className="py-4">
               <CardContent className="text-center">
-                <p className="text-2xl font-semibold">4</p>
+                <p className="text-2xl font-semibold">{outfits.length}</p>
                 <p className="text-xs text-muted-foreground">Saved Outfits</p>
               </CardContent>
             </Card>
             <Card className="py-4">
               <CardContent className="text-center">
-                <p className="text-2xl font-semibold">3</p>
+                <p className="text-2xl font-semibold">{wardrobeGaps.length}</p>
                 <p className="text-xs text-muted-foreground">Wardrobe Gaps</p>
               </CardContent>
             </Card>
             <Card className="py-4">
               <CardContent className="text-center">
-                <p className="text-2xl font-semibold">85</p>
+                <p className="text-2xl font-semibold">{styleScore}</p>
                 <p className="text-xs text-muted-foreground">Style Score</p>
               </CardContent>
             </Card>

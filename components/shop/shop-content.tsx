@@ -8,7 +8,6 @@ import {
   Heart,
   Eye,
   AlertTriangle,
-  Sparkles,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
@@ -16,19 +15,12 @@ import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { Slider } from "@/components/ui/slider"
 import { Separator } from "@/components/ui/separator"
-import { wardrobeGaps, shoppingRecommendations } from "@/lib/data"
-
-const coverageData = [
-  { label: "Casual", value: 85 },
-  { label: "Business", value: 60 },
-  { label: "Formal", value: 35 },
-  { label: "Cold Weather", value: 70 },
-  { label: "Rain", value: 25 },
-]
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
 export function ShopContent() {
+  const { wardrobeGaps, shoppingRecommendations, coverageData } = useClosetCopilot()
   const [budget, setBudget] = useState([150])
-  const [wishlist, setWishlist] = useState<string[]>(["s1"])
+  const [wishlist, setWishlist] = useState<string[]>([])
 
   const toggleWishlist = (id: string) => {
     setWishlist((prev) =>

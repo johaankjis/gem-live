@@ -1,12 +1,10 @@
 "use client"
 
-import { useState } from "react"
 import {
   Check,
   Pencil,
   Copy,
   Sparkles,
-  Calendar,
   GripVertical,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -14,11 +12,14 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
-import { outfits, weeklyPlan, clothingItems } from "@/lib/data"
+import { weeklyPlan, type ClothingItem, type Outfit } from "@/lib/data"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
 const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 export function OutfitsContent() {
+  const { outfits, items, markOutfitWorn } = useClosetCopilot()
+
   return (
     <div className="p-4 md:p-6 lg:p-8 space-y-6">
       <div>
@@ -38,7 +39,12 @@ export function OutfitsContent() {
         <TabsContent value="saved" className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
             {outfits.map((outfit) => (
-              <OutfitCard key={outfit.id} outfit={outfit} />
+              <OutfitCard
+                key={outfit.id}
+                outfit={outfit}
+                items={items}
+                onWear={() => markOutfitWorn(outfit.id)}
+              />
             ))}
           </div>
         </TabsContent>
@@ -111,12 +117,12 @@ export function OutfitsContent() {
                       <div className="space-y-2">
                         <div className="grid grid-cols-2 gap-1 aspect-square max-w-[100px]">
                           {outfit.items.slice(0, 4).map((itemId, i) => {
-                            const item = clothingItems.find((c) => c.id === itemId)
+                            const resolvedItem = items.find((entry) => entry.id === itemId)
                             return (
                               <div
                                 key={i}
                                 className="rounded bg-secondary/60 flex items-center justify-center"
-                                title={item?.name}
+                                title={resolvedItem?.name}
                               >
                                 <div className="size-3 rounded-sm bg-muted" />
                               </div>
@@ -148,8 +154,12 @@ export function OutfitsContent() {
 
 function OutfitCard({
   outfit,
+  items,
+  onWear,
 }: {
-  outfit: (typeof outfits)[number]
+  outfit: Outfit
+  items: ClothingItem[]
+  onWear: () => void
 }) {
   return (
     <Card className="group hover:shadow-md transition-shadow">
@@ -167,7 +177,7 @@ function OutfitCard({
         {/* Collage */}
         <div className="grid grid-cols-2 gap-1.5">
           {outfit.items.slice(0, 4).map((itemId, i) => {
-            const item = clothingItems.find((c) => c.id === itemId)
+            const item = items.find((entry) => entry.id === itemId)
             return (
               <div
                 key={i}
@@ -184,7 +194,7 @@ function OutfitCard({
 
         {/* Actions */}
         <div className="flex items-center gap-1.5">
-          <Button size="sm" className="flex-1 gap-1.5 text-xs h-8">
+          <Button size="sm" className="flex-1 gap-1.5 text-xs h-8" onClick={onWear}>
             <Check className="size-3" />
             Wear
           </Button>
