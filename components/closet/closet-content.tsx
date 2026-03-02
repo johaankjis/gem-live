@@ -1,0 +1,165 @@
+"use client"
+
+import { useState } from "react"
+import { Search, Plus, ScanLine, SlidersHorizontal } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Badge } from "@/components/ui/badge"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
+import { cn } from "@/lib/utils"
+import { clothingItems, type ClothingItem } from "@/lib/data"
+import { ClothingItemCard } from "./clothing-item-card"
+import { ItemDetailDrawer } from "./item-detail-drawer"
+
+const categories = ["All", "Tops", "Bottoms", "Shoes", "Outerwear", "Accessories"]
+const seasons = ["All Seasons", "Summer", "Winter"]
+
+export function ClosetContent() {
+  const [search, setSearch] = useState("")
+  const [category, setCategory] = useState("All")
+  const [season, setSeason] = useState("All Seasons")
+  const [sortBy, setSortBy] = useState("most-worn")
+  const [selectedItem, setSelectedItem] = useState<ClothingItem | null>(null)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+
+  const filtered = clothingItems
+    .filter((item) => {
+      const matchSearch = item.name.toLowerCase().includes(search.toLowerCase())
+      const matchCategory = category === "All" || item.category === category
+      const matchSeason = season === "All Seasons" || item.season === season || item.season === "All"
+      return matchSearch && matchCategory && matchSeason
+    })
+    .sort((a, b) => {
+      if (sortBy === "most-worn") return b.wearCount - a.wearCount
+      if (sortBy === "least-worn") return a.wearCount - b.wearCount
+      return 0
+    })
+
+  return (
+    <div className="p-4 md:p-6 lg:p-8 space-y-5">
+      <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Closet</h1>
+          <p className="text-sm text-muted-foreground">{clothingItems.length} items in your wardrobe</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button size="sm" className="gap-1.5" asChild>
+            <a href="/scan">
+              <ScanLine className="size-3.5" />
+              Scan to Add
+            </a>
+          </Button>
+          <Button size="sm" variant="outline" className="gap-1.5">
+            <Plus className="size-3.5" />
+            Add Item
+          </Button>
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="space-y-3">
+        <div className="relative max-w-md">
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search items (e.g., 'black hoodie')"
+            className="pl-9 h-9"
+            aria-label="Search closet items"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Category chips */}
+          <div className="flex flex-wrap gap-1.5">
+            {categories.map((cat) => (
+              <button
+                key={cat}
+                onClick={() => setCategory(cat)}
+                className={cn(
+                  "px-2.5 py-1 text-xs font-medium rounded-full border transition-colors",
+                  category === cat
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-background text-muted-foreground hover:border-foreground/20"
+                )}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+
+          <div className="h-5 w-px bg-border hidden md:block" />
+
+          {/* Season chips */}
+          <div className="flex flex-wrap gap-1.5">
+            {seasons.map((s) => (
+              <button
+                key={s}
+                onClick={() => setSeason(s)}
+                className={cn(
+                  "px-2.5 py-1 text-xs font-medium rounded-full border transition-colors",
+                  season === s
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-background text-muted-foreground hover:border-foreground/20"
+                )}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+
+          <div className="ml-auto">
+            <Select value={sortBy} onValueChange={setSortBy}>
+              <SelectTrigger className="h-8 text-xs w-36">
+                <SlidersHorizontal className="size-3 mr-1.5" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="most-worn">Most worn</SelectItem>
+                <SelectItem value="least-worn">Least worn</SelectItem>
+                <SelectItem value="recent">Recently added</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
+      </div>
+
+      {/* Grid */}
+      {filtered.length > 0 ? (
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+          {filtered.map((item) => (
+            <ClothingItemCard
+              key={item.id}
+              item={item}
+              onClick={() => {
+                setSelectedItem(item)
+                setDrawerOpen(true)
+              }}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="flex flex-col items-center justify-center py-16 text-center">
+          <div className="size-16 rounded-2xl bg-secondary flex items-center justify-center mb-4">
+            <Search className="size-7 text-muted-foreground" />
+          </div>
+          <p className="font-medium">No items found</p>
+          <p className="text-sm text-muted-foreground mt-1">Try adjusting your search or filters</p>
+        </div>
+      )}
+
+      {/* Item Detail Drawer */}
+      <ItemDetailDrawer
+        item={selectedItem}
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+      />
+    </div>
+  )
+}
