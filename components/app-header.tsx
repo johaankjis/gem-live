@@ -1,5 +1,6 @@
 "use client"
 
+import { useEffect, useState } from "react"
 import { Search, CloudRain, Sun, Moon } from "lucide-react"
 import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/button"
@@ -28,6 +29,11 @@ function getInitials(displayName: string | null, email: string | null) {
 export function AppHeader() {
   const { setTheme } = useTheme()
   const { weather, user, signOut, signInWithGoogle, authReady, isSyncing } = useClosetCopilot()
+  const [mounted, setMounted] = useState(false)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
 
   const handleSignIn = async () => {
     try {
@@ -77,46 +83,61 @@ export function AppHeader() {
             {weather.city} &middot; {weather.temperatureF}&deg;F &middot; {weather.condition}
           </span>
         </Badge>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+        {mounted ? (
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label="Toggle theme">
+                  <Sun className="size-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+                  <Moon className="absolute size-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setTheme("light")}>Light</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setTheme("dark")}>Dark</DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setTheme("system")}>System</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Profile menu">
+                  <Avatar className="size-7">
+                    <AvatarFallback className="bg-accent text-accent-foreground text-xs">
+                      {getInitials(user?.displayName ?? null, user?.email ?? null)}
+                    </AvatarFallback>
+                  </Avatar>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuItem disabled>
+                  {user?.email ?? (authReady ? "Not signed in" : "Checking session...")}
+                </DropdownMenuItem>
+                <DropdownMenuItem>Settings</DropdownMenuItem>
+                <DropdownMenuSeparator />
+                {user ? (
+                  <DropdownMenuItem disabled={isSyncing} onClick={handleSignOut}>
+                    {isSyncing ? "Syncing..." : "Sign out"}
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem disabled={!authReady || isSyncing} onClick={handleSignIn}>
+                    Sign in with Google
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        ) : (
+          <>
             <Button variant="ghost" size="icon-sm" aria-label="Toggle theme">
-              <Sun className="size-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
-              <Moon className="absolute size-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+              <Sun className="size-4" />
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onClick={() => setTheme("light")}>Light</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setTheme("dark")}>Dark</DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setTheme("system")}>System</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Profile menu">
               <Avatar className="size-7">
-                <AvatarFallback className="bg-accent text-accent-foreground text-xs">
-                  {getInitials(user?.displayName ?? null, user?.email ?? null)}
-                </AvatarFallback>
+                <AvatarFallback className="bg-accent text-accent-foreground text-xs">G</AvatarFallback>
               </Avatar>
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem disabled>
-              {user?.email ?? (authReady ? "Not signed in" : "Checking session...")}
-            </DropdownMenuItem>
-            <DropdownMenuItem>Settings</DropdownMenuItem>
-            <DropdownMenuSeparator />
-            {user ? (
-              <DropdownMenuItem disabled={isSyncing} onClick={handleSignOut}>
-                {isSyncing ? "Syncing..." : "Sign out"}
-              </DropdownMenuItem>
-            ) : (
-              <DropdownMenuItem disabled={!authReady || isSyncing} onClick={handleSignIn}>
-                Sign in with Google
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+          </>
+        )}
       </div>
     </header>
   )
