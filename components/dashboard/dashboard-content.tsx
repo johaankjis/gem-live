@@ -1,6 +1,6 @@
 "use client"
 
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import Link from "next/link"
 import {
   CloudRain,
@@ -38,8 +38,10 @@ export function DashboardContent() {
 
   const [selectedOccasion, setSelectedOccasion] = useState("Casual")
   const [refreshTick, setRefreshTick] = useState(0)
+  const [apiRecommendations, setApiRecommendations] = useState<OutfitRecommendation[] | null>(null)
+  const [isLoadingRecommendations, setIsLoadingRecommendations] = useState(false)
 
-  const recommendations = useMemo(
+  const localRecommendations = useMemo(
     () =>
       generateOutfitRecommendations({
         items,
@@ -49,6 +51,56 @@ export function DashboardContent() {
       }),
     [items, selectedOccasion, weather, refreshTick]
   )
+  const recommendations =
+    apiRecommendations && apiRecommendations.length > 0
+      ? apiRecommendations
+      : localRecommendations
+
+  useEffect(() => {
+    let ignore = false
+    const controller = new AbortController()
+
+    const fetchRecommendations = async () => {
+      setIsLoadingRecommendations(true)
+      try {
+        const response = await fetch("/api/recommend", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            items,
+            occasion: selectedOccasion,
+            weather,
+            variation: refreshTick,
+            limit: 3,
+          }),
+          signal: controller.signal,
+        })
+
+        const payload = (await response.json()) as {
+          recommendations?: OutfitRecommendation[]
+        }
+
+        if (!ignore && response.ok && Array.isArray(payload.recommendations)) {
+          setApiRecommendations(payload.recommendations)
+        } else if (!ignore) {
+          setApiRecommendations(null)
+        }
+      } catch {
+        if (!ignore) setApiRecommendations(null)
+      } finally {
+        if (!ignore) setIsLoadingRecommendations(false)
+      }
+    }
+
+    fetchRecommendations()
+
+    return () => {
+      ignore = true
+      controller.abort()
+    }
+  }, [items, selectedOccasion, weather, refreshTick])
 
   const handleSaveOutfit = (recommendation: OutfitRecommendation) => {
     const saved = saveRecommendation(recommendation, selectedOccasion)
@@ -153,6 +205,9 @@ export function DashboardContent() {
           {/* Outfit Recommendations */}
           <div className="space-y-3">
             <h2 className="text-lg font-semibold tracking-tight">Recommended for Today</h2>
+            {isLoadingRecommendations && (
+              <p className="text-xs text-muted-foreground">Refreshing recommendations...</p>
+            )}
             {recommendations.length > 0 ? (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 {recommendations.map((recommendation) => (

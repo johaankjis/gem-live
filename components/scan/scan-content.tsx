@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState, type ChangeEvent } from "react"
 import {
   Upload,
   Camera,
@@ -21,60 +21,102 @@ import { useClosetCopilot } from "@/components/providers/closet-copilot-provider
 import { toast } from "@/hooks/use-toast"
 import type { ClothingItem } from "@/lib/data"
 
-const detectedItems = [
-  {
-    id: "d1",
-    name: "Black Hoodie",
-    category: "Tops",
-    color: "Black",
-    confidence: 94,
-    approved: true,
-  },
-  {
-    id: "d2",
-    name: "Blue Denim Jacket",
-    category: "Outerwear",
-    color: "Blue",
-    confidence: 88,
-    approved: true,
-  },
-  {
-    id: "d3",
-    name: "White T-Shirt",
-    category: "Tops",
-    color: "White",
-    confidence: 91,
-    approved: false,
-  },
-]
+type DetectedItem = {
+  id: string
+  name: string
+  category: ClothingItem["category"]
+  color: string
+  material: string
+  warmth: number
+  formality: number
+  tags: string[]
+  confidence: number
+  approved: boolean
+}
 
 type ProcessingStep = "idle" | "detecting" | "tagging" | "categorizing" | "done"
 
-function toCategory(value: string): ClothingItem["category"] {
-  if (value === "Top") return "Tops"
-  if (value === "Bottom") return "Bottoms"
-  if (value === "Shoe") return "Shoes"
-  if (value === "Jacket") return "Outerwear"
-  if (value === "Accessory") return "Accessories"
-  if (value === "Tops" || value === "Bottoms" || value === "Shoes" || value === "Outerwear" || value === "Accessories") {
-    return value
-  }
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
-  return "Tops"
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as string)
+    reader.onerror = () => reject(new Error("Failed to read selected image"))
+    reader.readAsDataURL(file)
+  })
 }
 
 export function ScanContent() {
   const { addItems } = useClosetCopilot()
   const [step, setStep] = useState<ProcessingStep>("idle")
-  const [items, setItems] = useState(detectedItems)
+  const [items, setItems] = useState<DetectedItem[]>([])
   const [saved, setSaved] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const startProcessing = () => {
-    setSaved(false)
-    setStep("detecting")
-    setTimeout(() => setStep("tagging"), 1200)
-    setTimeout(() => setStep("categorizing"), 2400)
-    setTimeout(() => setStep("done"), 3600)
+  const startProcessing = async (file: File) => {
+    try {
+      setSaved(false)
+      setItems([])
+      setStep("detecting")
+      await sleep(400)
+
+      const imageDataUrl = await fileToDataUrl(file)
+      setStep("tagging")
+      await sleep(400)
+
+      setStep("categorizing")
+      const response = await fetch("/api/scan", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ imageDataUrl }),
+      })
+
+      const payload = (await response.json()) as { error?: string; items?: DetectedItem[] }
+      if (!response.ok) {
+        throw new Error(payload.error ?? "Failed to analyze image")
+      }
+
+      const detectedItems = Array.isArray(payload.items) ? payload.items : []
+      if (detectedItems.length === 0) {
+        throw new Error("No items detected. Try another photo with better lighting.")
+      }
+
+      setItems(
+        detectedItems.map((item, index) => ({
+          ...item,
+          id: item.id || `detected-${Date.now()}-${index}`,
+          approved: item.approved ?? true,
+        }))
+      )
+
+      setStep("done")
+      toast({
+        title: "Scan complete",
+        description: `Detected ${detectedItems.length} item${detectedItems.length === 1 ? "" : "s"}.`,
+      })
+    } catch (error) {
+      setStep("idle")
+      toast({
+        title: "Scan failed",
+        description: error instanceof Error ? error.message : "Could not analyze the photo.",
+      })
+    }
+  }
+
+  const triggerFilePicker = () => {
+    fileInputRef.current?.click()
+  }
+
+  const onFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    await startProcessing(file)
+    event.target.value = ""
   }
 
   const toggleApproval = (id: string) => {
@@ -99,12 +141,12 @@ export function ScanContent() {
     const generatedItems: ClothingItem[] = approved.map((item, index) => ({
       id: `scan-${Date.now()}-${index}`,
       name: item.name,
-      category: toCategory(item.category),
+      category: item.category,
       colors: [item.color],
-      material: "Unknown",
-      warmth: item.category === "Outerwear" ? 7 : item.category === "Shoes" ? 3 : 5,
-      formality: item.category === "Shoes" ? 5 : item.category === "Outerwear" ? 6 : 4,
-      tags: ["scanned", "ai-detected"],
+      material: item.material,
+      warmth: item.warmth,
+      formality: item.formality,
+      tags: item.tags.length > 0 ? item.tags : ["scanned", "ai-detected"],
       wearCount: 0,
       lastWorn: today,
       image: "/placeholder.jpg",
@@ -152,12 +194,19 @@ export function ScanContent() {
                 <p className="text-sm text-muted-foreground mb-4 max-w-sm">
                   For best results: good lighting, one item per photo, flat lay or hanger shots
                 </p>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={onFileSelected}
+                />
                 <div className="flex gap-2">
-                  <Button onClick={startProcessing} className="gap-1.5">
+                  <Button onClick={triggerFilePicker} className="gap-1.5">
                     <Upload className="size-3.5" />
                     Upload Photos
                   </Button>
-                  <Button variant="outline" onClick={startProcessing} className="gap-1.5">
+                  <Button variant="outline" onClick={triggerFilePicker} className="gap-1.5">
                     <Camera className="size-3.5" />
                     Take Photo
                   </Button>

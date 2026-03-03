@@ -1,6 +1,7 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState, type ChangeEvent } from "react"
+import Image from "next/image"
 import {
   Upload,
   Camera,
@@ -11,13 +12,13 @@ import {
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Badge } from "@/components/ui/badge"
 import { Progress } from "@/components/ui/progress"
 import { cn } from "@/lib/utils"
+import { toast } from "@/hooks/use-toast"
 
 type CheckState = "upload" | "analyzing" | "results"
 
-const scores = {
+const defaultScores = {
   overall: 78,
   fit: 85,
   colorHarmony: 72,
@@ -25,14 +26,14 @@ const scores = {
   weatherApprop: 65,
 }
 
-const recommendations = [
+const defaultRecommendations = [
   "Swap sneakers for loafers to elevate formality",
   "Add a light outerwear layer for the current temperature",
   "Consider a belt to tie the outfit together",
   "Roll sleeves slightly for a more relaxed business casual look",
 ]
 
-const alternatives = [
+const defaultAlternatives = [
   { name: "Brown Leather Boots", reason: "Better formality match" },
   { name: "Charcoal Wool Blazer", reason: "Adds needed warmth" },
   { name: "Navy Chinos", reason: "Stronger color harmony" },
@@ -40,10 +41,78 @@ const alternatives = [
 
 export function StyleCheckContent() {
   const [state, setState] = useState<CheckState>("upload")
+  const [scores, setScores] = useState(defaultScores)
+  const [recommendations, setRecommendations] = useState(defaultRecommendations)
+  const [alternatives, setAlternatives] = useState(defaultAlternatives)
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  const startAnalysis = () => {
-    setState("analyzing")
-    setTimeout(() => setState("results"), 2500)
+  const startAnalysis = async (file: File) => {
+    const reader = new FileReader()
+    reader.onload = async () => {
+      try {
+        const imageDataUrl = reader.result as string
+        setPreviewUrl(imageDataUrl)
+        setState("analyzing")
+
+        const response = await fetch("/api/style-check", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            imageDataUrl,
+            occasion: "Business Casual",
+            weather: "Mild rain",
+          }),
+        })
+
+        const payload = (await response.json()) as {
+          error?: string
+          scores?: typeof defaultScores
+          recommendations?: string[]
+          alternatives?: Array<{ name: string; reason: string }>
+        }
+
+        if (!response.ok) {
+          throw new Error(payload.error ?? "Failed to analyze outfit")
+        }
+
+        if (payload.scores) setScores(payload.scores)
+        if (Array.isArray(payload.recommendations) && payload.recommendations.length > 0) {
+          setRecommendations(payload.recommendations)
+        }
+        if (Array.isArray(payload.alternatives) && payload.alternatives.length > 0) {
+          setAlternatives(payload.alternatives)
+        }
+
+        setState("results")
+      } catch (error) {
+        setState("upload")
+        toast({
+          title: "Style Check failed",
+          description: error instanceof Error ? error.message : "Could not analyze that image.",
+        })
+      }
+    }
+    reader.onerror = () => {
+      toast({
+        title: "Image upload failed",
+        description: "Could not read the selected file.",
+      })
+    }
+    reader.readAsDataURL(file)
+  }
+
+  const triggerFilePicker = () => {
+    fileInputRef.current?.click()
+  }
+
+  const onFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    await startAnalysis(file)
+    event.target.value = ""
   }
 
   return (
@@ -68,12 +137,19 @@ export function StyleCheckContent() {
                 <p className="text-sm text-muted-foreground mb-5 max-w-sm">
                   Stand back for a full-length photo. Good lighting helps our AI give better feedback.
                 </p>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={onFileSelected}
+                />
                 <div className="flex gap-2">
-                  <Button onClick={startAnalysis} className="gap-1.5">
+                  <Button onClick={triggerFilePicker} className="gap-1.5">
                     <Upload className="size-3.5" />
                     Upload Photo
                   </Button>
-                  <Button variant="outline" onClick={startAnalysis} className="gap-1.5">
+                  <Button variant="outline" onClick={triggerFilePicker} className="gap-1.5">
                     <Camera className="size-3.5" />
                     Take Selfie
                   </Button>
@@ -81,9 +157,19 @@ export function StyleCheckContent() {
               </CardContent>
             ) : (
               <CardContent className="flex-1 flex items-center justify-center py-8">
-                <div className="w-full max-w-xs aspect-[3/4] rounded-xl bg-secondary/60 flex items-center justify-center">
-                  <div className="size-20 rounded-xl bg-muted/80" />
-                </div>
+                {previewUrl ? (
+                  <Image
+                    src={previewUrl}
+                    alt="Outfit preview"
+                    width={480}
+                    height={640}
+                    className="w-full max-w-xs h-auto aspect-[3/4] rounded-xl object-cover"
+                  />
+                ) : (
+                  <div className="w-full max-w-xs aspect-[3/4] rounded-xl bg-secondary/60 flex items-center justify-center">
+                    <div className="size-20 rounded-xl bg-muted/80" />
+                  </div>
+                )}
               </CardContent>
             )}
           </Card>

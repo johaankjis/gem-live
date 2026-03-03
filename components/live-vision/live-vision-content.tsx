@@ -22,6 +22,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import { toast } from "@/hooks/use-toast"
 
 type LiveMode = "scan" | "outfit-build" | "style-check"
 type ConnectionState = "disconnected" | "connecting" | "live" | "paused"
@@ -73,23 +75,62 @@ const detectedItems = [
 const matchSuggestions = [
   { items: "Navy Chinos, White Sneakers", score: "High" },
   { items: "Black Slim Jeans, Brown Boots", score: "Medium" },
-]
+] as Array<{ items: string; score: "High" | "Medium" | "Low" }>
 
 export function LiveVisionContent() {
+  const { items } = useClosetCopilot()
   const [isLive, setIsLive] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
   const [autoDetect, setAutoDetect] = useState(true)
   const [mode, setMode] = useState<LiveMode>("scan")
+  const [liveMessages, setLiveMessages] = useState(liveTranscript)
+  const [liveSuggestions, setLiveSuggestions] = useState(matchSuggestions)
   const [connectionState, setConnectionState] =
     useState<ConnectionState>("disconnected")
 
-  const toggleLive = () => {
+  const toggleLive = async () => {
     if (!isLive) {
       setConnectionState("connecting")
-      setTimeout(() => {
+      try {
+        const response = await fetch("/api/live", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            mode,
+            items,
+            prompt: "What should I pair with what I am showing?",
+          }),
+        })
+        const payload = (await response.json()) as {
+          assistantMessage?: string
+          matchSuggestions?: Array<{ items: string; score: "High" | "Medium" | "Low" }>
+        }
+
+        if (response.ok && payload.assistantMessage) {
+          setLiveMessages([
+            {
+              id: `live-system-${Date.now()}`,
+              role: "assistant",
+              content: payload.assistantMessage,
+            },
+          ])
+        }
+        if (response.ok && Array.isArray(payload.matchSuggestions) && payload.matchSuggestions.length > 0) {
+          setLiveSuggestions(payload.matchSuggestions)
+        }
+
         setConnectionState("live")
         setIsLive(true)
-      }, 1500)
+      } catch (error) {
+        setConnectionState("live")
+        setIsLive(true)
+        toast({
+          title: "Live started with fallback",
+          description: error instanceof Error ? error.message : "Could not fetch AI bootstrap response.",
+        })
+      }
     } else {
       setConnectionState("disconnected")
       setIsLive(false)
@@ -204,7 +245,7 @@ export function LiveVisionContent() {
               {/* Transcript */}
               <div className="space-y-2">
                 {isLive &&
-                  liveTranscript.map((msg) => (
+                  liveMessages.map((msg) => (
                     <div
                       key={msg.id}
                       className={cn(
@@ -248,7 +289,7 @@ export function LiveVisionContent() {
                   <p className="text-xs font-medium text-muted-foreground mt-3">
                     Match Suggestions
                   </p>
-                  {matchSuggestions.map((sug, i) => (
+                  {liveSuggestions.map((sug, i) => (
                     <MatchSuggestionCard key={i} suggestion={sug} />
                   ))}
                 </div>
@@ -446,7 +487,7 @@ function DetectedItemCard({
 function MatchSuggestionCard({
   suggestion,
 }: {
-  suggestion: (typeof matchSuggestions)[number]
+  suggestion: { items: string; score: "High" | "Medium" | "Low" }
 }) {
   return (
     <Card className="py-2">
