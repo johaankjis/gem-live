@@ -22,7 +22,7 @@ import {
   googleAuthProvider,
   isFirebaseConfigured,
 } from "@/lib/firebase/client"
-import { clothingItems as seedItems, outfits as seedOutfits, type ClothingItem, type Outfit } from "@/lib/data"
+import { type ClothingItem, type Outfit } from "@/lib/data"
 import {
   calculateCoverageData,
   calculateStyleScore,
@@ -34,12 +34,14 @@ import {
 } from "@/lib/wardrobe-intelligence"
 
 const STORAGE_KEY = "closet-copilot-state-v1"
+const DEMO_ITEM_IDS = new Set(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"])
+const DEMO_OUTFIT_IDS = new Set(["o1", "o2", "o3", "o4"])
 
 const DEFAULT_WEATHER: WeatherSnapshot = {
-  city: "Atlanta",
-  temperatureF: 54,
-  condition: "Light Rain",
-  windMph: 8,
+  city: "Local",
+  temperatureF: 0,
+  condition: "Unavailable",
+  windMph: 0,
 }
 
 type PersistedState = {
@@ -68,6 +70,7 @@ type ClosetCopilotContextValue = {
   isSyncing: boolean
   isFirebaseConfigured: boolean
   addItems: (incomingItems: ClothingItem[]) => void
+  removeItem: (itemId: string) => void
   saveRecommendation: (recommendation: OutfitRecommendation, occasion: string) => Outfit
   markOutfitWorn: (outfitId: string, itemIds?: string[]) => void
   signInWithGoogle: () => Promise<void>
@@ -105,9 +108,25 @@ function writeLocalState(state: PersistedState) {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
 }
 
+function isDemoItem(item: ClothingItem) {
+  return DEMO_ITEM_IDS.has(item.id) || item.image.startsWith("/placeholder-")
+}
+
+function isDemoOutfit(outfit: Outfit) {
+  return DEMO_OUTFIT_IDS.has(outfit.id)
+}
+
 function normalizeState(source: PersistedState | null): { items: ClothingItem[]; outfits: Outfit[] } {
-  const items = Array.isArray(source?.items) && source.items.length > 0 ? source.items : seedItems
-  const outfits = Array.isArray(source?.outfits) && source.outfits.length > 0 ? source.outfits : seedOutfits
+  const items = (Array.isArray(source?.items) ? source.items : []).filter((item) => !isDemoItem(item))
+  const itemIds = new Set(items.map((item) => item.id))
+  const outfits = (Array.isArray(source?.outfits) ? source.outfits : [])
+    .filter((outfit) => !isDemoOutfit(outfit))
+    .map((outfit) => ({
+      ...outfit,
+      items: outfit.items.filter((itemId) => itemIds.has(itemId)),
+    }))
+    .filter((outfit) => outfit.items.length > 0)
+
   return { items, outfits }
 }
 
@@ -117,8 +136,8 @@ function userStateDoc(uid: string) {
 }
 
 export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<ClothingItem[]>(seedItems)
-  const [outfits, setOutfits] = useState<Outfit[]>(seedOutfits)
+  const [items, setItems] = useState<ClothingItem[]>([])
+  const [outfits, setOutfits] = useState<Outfit[]>([])
   const [weather] = useState<WeatherSnapshot>(DEFAULT_WEATHER)
   const [hydrated, setHydrated] = useState(false)
   const [authReady, setAuthReady] = useState(false)
@@ -221,6 +240,11 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
+  const removeItem = useCallback((itemId: string) => {
+    setItems((prevItems) => prevItems.filter((item) => item.id !== itemId))
+    setOutfits((prevOutfits) => prevOutfits.filter((outfit) => !outfit.items.includes(itemId)))
+  }, [])
+
   const saveRecommendation = useCallback(
     (recommendation: OutfitRecommendation, occasion: string) => {
       const candidate = recommendationToOutfit(recommendation, occasion)
@@ -312,6 +336,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       isSyncing,
       isFirebaseConfigured,
       addItems,
+      removeItem,
       saveRecommendation,
       markOutfitWorn,
       signInWithGoogle,
@@ -328,7 +353,9 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       user,
       authReady,
       isSyncing,
+      isFirebaseConfigured,
       addItems,
+      removeItem,
       saveRecommendation,
       markOutfitWorn,
       signInWithGoogle,

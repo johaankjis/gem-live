@@ -30,6 +30,7 @@ export function AppHeader() {
   const { setTheme } = useTheme()
   const { weather, user, signOut, signInWithGoogle, authReady, isSyncing } = useClosetCopilot()
   const [mounted, setMounted] = useState(false)
+  const hasWeather = weather.condition !== "Unavailable"
 
   useEffect(() => {
     setMounted(true)
@@ -77,12 +78,14 @@ export function AppHeader() {
         />
       </div>
       <div className="flex items-center gap-2 ml-auto">
-        <Badge variant="secondary" className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 font-normal text-xs">
-          <CloudRain className="size-3.5" />
-          <span>
-            {weather.city} &middot; {weather.temperatureF}&deg;F &middot; {weather.condition}
-          </span>
-        </Badge>
+        {hasWeather && (
+          <Badge variant="secondary" className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 font-normal text-xs">
+            <CloudRain className="size-3.5" />
+            <span>
+              {weather.city} &middot; {weather.temperatureF}&deg;F &middot; {weather.condition}
+            </span>
+          </Badge>
+        )}
         {mounted ? (
           <>
             <DropdownMenu>

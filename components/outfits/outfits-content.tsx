@@ -4,7 +4,6 @@ import {
   Check,
   Pencil,
   Copy,
-  Sparkles,
   GripVertical,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -12,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
-import { weeklyPlan, type ClothingItem, type Outfit } from "@/lib/data"
+import { type ClothingItem, type Outfit } from "@/lib/data"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
 const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -37,110 +36,89 @@ export function OutfitsContent() {
         </TabsList>
 
         <TabsContent value="saved" className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {outfits.map((outfit) => (
-              <OutfitCard
-                key={outfit.id}
-                outfit={outfit}
-                items={items}
-                onWear={() => markOutfitWorn(outfit.id)}
-              />
-            ))}
-          </div>
+          {outfits.length > 0 ? (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+              {outfits.map((outfit) => (
+                <OutfitCard
+                  key={outfit.id}
+                  outfit={outfit}
+                  items={items}
+                  onWear={() => markOutfitWorn(outfit.id)}
+                />
+              ))}
+            </div>
+          ) : (
+            <Card className="border-dashed">
+              <CardContent className="py-8 text-sm text-muted-foreground text-center">
+                No saved outfits yet. Save one from Dashboard recommendations.
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         <TabsContent value="history" className="space-y-4">
-          <div className="space-y-2">
-            {outfits
-              .filter((o) => o.lastWorn)
-              .sort((a, b) => new Date(b.lastWorn!).getTime() - new Date(a.lastWorn!).getTime())
-              .map((outfit) => (
-                <Card key={outfit.id} className="py-3">
-                  <CardContent className="flex items-center gap-3">
-                    <div className="grid grid-cols-2 gap-0.5 size-12 shrink-0">
-                      {outfit.items.slice(0, 4).map((_, i) => (
-                        <div key={i} className="rounded bg-secondary/60" />
-                      ))}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium truncate">{outfit.name}</p>
-                      <p className="text-xs text-muted-foreground">
-                        Worn {new Date(outfit.lastWorn!).toLocaleDateString("en-US", {
-                          weekday: "long",
-                          month: "short",
-                          day: "numeric",
-                        })}
-                      </p>
-                    </div>
-                    <div className="flex gap-1">
-                      {outfit.tags.map((tag) => (
-                        <Badge key={tag} variant="secondary" className="text-[10px] py-0 font-normal">
-                          {tag}
-                        </Badge>
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-          </div>
+          {outfits.some((o) => o.lastWorn) ? (
+            <div className="space-y-2">
+              {outfits
+                .filter((o) => o.lastWorn)
+                .sort((a, b) => new Date(b.lastWorn!).getTime() - new Date(a.lastWorn!).getTime())
+                .map((outfit) => (
+                  <Card key={outfit.id} className="py-3">
+                    <CardContent className="flex items-center gap-3">
+                      <div className="grid grid-cols-2 gap-0.5 size-12 shrink-0">
+                        {outfit.items.slice(0, 4).map((_, i) => (
+                          <div key={i} className="rounded bg-secondary/60" />
+                        ))}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm font-medium truncate">{outfit.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Worn {new Date(outfit.lastWorn!).toLocaleDateString("en-US", {
+                            weekday: "long",
+                            month: "short",
+                            day: "numeric",
+                          })}
+                        </p>
+                      </div>
+                      <div className="flex gap-1">
+                        {outfit.tags.map((tag) => (
+                          <Badge key={tag} variant="secondary" className="text-[10px] py-0 font-normal">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    </CardContent>
+                  </Card>
+                ))}
+            </div>
+          ) : (
+            <Card className="border-dashed">
+              <CardContent className="py-8 text-sm text-muted-foreground text-center">
+                No outfit history yet. Mark an outfit as worn to build history.
+              </CardContent>
+            </Card>
+          )}
         </TabsContent>
 
         <TabsContent value="weekly" className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-medium text-muted-foreground">March 2 - 8, 2026</h3>
-            <Button size="sm" className="gap-1.5">
-              <Sparkles className="size-3.5" />
-              Auto-fill Week
-            </Button>
-          </div>
+          <h3 className="text-sm font-medium text-muted-foreground">Weekly planning</h3>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-7 gap-3">
             {days.map((day) => {
-              const outfitId = weeklyPlan[day]
-              const outfit = outfitId ? outfits.find((o) => o.id === outfitId) : null
-
               return (
-                <Card
-                  key={day}
-                  className={cn(
-                    "min-h-[160px]",
-                    !outfit && "border-dashed"
-                  )}
-                >
+                <Card key={day} className={cn("min-h-[160px]", "border-dashed")}>
                   <CardHeader className="pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
                       {day}
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
-                    {outfit ? (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-1 aspect-square max-w-[100px]">
-                          {outfit.items.slice(0, 4).map((itemId, i) => {
-                            const resolvedItem = items.find((entry) => entry.id === itemId)
-                            return (
-                              <div
-                                key={i}
-                                className="rounded bg-secondary/60 flex items-center justify-center"
-                                title={resolvedItem?.name}
-                              >
-                                <div className="size-3 rounded-sm bg-muted" />
-                              </div>
-                            )
-                          })}
-                        </div>
-                        <p className="text-xs font-medium leading-tight truncate">
-                          {outfit.name}
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col items-center justify-center h-20 text-center">
-                        <GripVertical className="size-4 text-muted-foreground/40 mb-1" />
-                        <p className="text-[10px] text-muted-foreground">
-                          Drag outfit here
-                        </p>
-                      </div>
-                    )}
+                    <div className="flex flex-col items-center justify-center h-20 text-center">
+                      <GripVertical className="size-4 text-muted-foreground/40 mb-1" />
+                      <p className="text-[10px] text-muted-foreground">
+                        No plan assigned
+                      </p>
+                    </div>
                   </CardContent>
                 </Card>
               )

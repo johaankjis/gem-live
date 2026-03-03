@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Search, Plus, ScanLine, SlidersHorizontal } from "lucide-react"
+import { Search, ScanLine, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -21,7 +21,7 @@ const categories = ["All", "Tops", "Bottoms", "Shoes", "Outerwear", "Accessories
 const seasons = ["All Seasons", "Summer", "Winter"]
 
 export function ClosetContent() {
-  const { items } = useClosetCopilot()
+  const { items, removeItem } = useClosetCopilot()
   const [search, setSearch] = useState("")
   const [category, setCategory] = useState("All")
   const [season, setSeason] = useState("All Seasons")
@@ -41,6 +41,7 @@ export function ClosetContent() {
       if (sortBy === "least-worn") return a.wearCount - b.wearCount
       return 0
     })
+  const hasActiveFilters = search.trim().length > 0 || category !== "All" || season !== "All Seasons"
 
   return (
     <div className="p-4 md:p-6 lg:p-8 space-y-5">
@@ -55,10 +56,6 @@ export function ClosetContent() {
               <ScanLine className="size-3.5" />
               Scan to Add
             </a>
-          </Button>
-          <Button size="sm" variant="outline" className="gap-1.5">
-            <Plus className="size-3.5" />
-            Add Item
           </Button>
         </div>
       </div>
@@ -138,6 +135,7 @@ export function ClosetContent() {
             <ClothingItemCard
               key={item.id}
               item={item}
+              onRemove={() => removeItem(item.id)}
               onClick={() => {
                 setSelectedItem(item)
                 setDrawerOpen(true)
@@ -150,8 +148,10 @@ export function ClosetContent() {
           <div className="size-16 rounded-2xl bg-secondary flex items-center justify-center mb-4">
             <Search className="size-7 text-muted-foreground" />
           </div>
-          <p className="font-medium">No items found</p>
-          <p className="text-sm text-muted-foreground mt-1">Try adjusting your search or filters</p>
+          <p className="font-medium">{hasActiveFilters ? "No items found" : "Your closet is empty"}</p>
+          <p className="text-sm text-muted-foreground mt-1">
+            {hasActiveFilters ? "Try adjusting your search or filters" : "Use Scan to Add to build your wardrobe."}
+          </p>
         </div>
       )}
 
@@ -159,6 +159,11 @@ export function ClosetContent() {
       <ItemDetailDrawer
         item={selectedItem}
         open={drawerOpen}
+        onRemove={(itemId) => {
+          removeItem(itemId)
+          setDrawerOpen(false)
+          setSelectedItem(null)
+        }}
         onClose={() => setDrawerOpen(false)}
       />
     </div>

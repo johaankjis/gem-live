@@ -8,8 +8,10 @@ import {
   SheetDescription,
 } from "@/components/ui/sheet"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
 import { Separator } from "@/components/ui/separator"
+import { Trash2 } from "lucide-react"
 import type { ClothingItem } from "@/lib/data"
 
 const colorMap: Record<string, string> = {
@@ -27,10 +29,12 @@ const colorMap: Record<string, string> = {
 export function ItemDetailDrawer({
   item,
   open,
+  onRemove,
   onClose,
 }: {
   item: ClothingItem | null
   open: boolean
+  onRemove: (itemId: string) => void
   onClose: () => void
 }) {
   if (!item) return null
@@ -97,19 +101,6 @@ export function ItemDetailDrawer({
 
           <Separator />
 
-          {/* Pairs well with */}
-          <div className="space-y-2">
-            <label className="text-sm font-medium">Pairs well with</label>
-            <div className="space-y-1.5">
-              {["Navy Chinos", "White Oxford Shirt", "Grey Sneakers"].map((name) => (
-                <div key={name} className="flex items-center gap-2 p-2 rounded-lg bg-secondary/50">
-                  <div className="size-8 rounded-md bg-muted" />
-                  <span className="text-sm">{name}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
           {/* Stats */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Wear History</label>
@@ -118,6 +109,16 @@ export function ItemDetailDrawer({
               <span>Last: {new Date(item.lastWorn).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</span>
             </div>
           </div>
+
+          <Button
+            type="button"
+            variant="destructive"
+            className="w-full gap-1.5"
+            onClick={() => onRemove(item.id)}
+          >
+            <Trash2 className="size-4" />
+            Remove From Closet
+          </Button>
         </div>
       </SheetContent>
     </Sheet>

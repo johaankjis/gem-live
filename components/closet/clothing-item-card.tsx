@@ -1,6 +1,6 @@
 "use client"
 
-import { MoreHorizontal, Plus, Pencil, Archive } from "lucide-react"
+import { MoreHorizontal, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,9 +26,11 @@ const colorMap: Record<string, string> = {
 export function ClothingItemCard({
   item,
   onClick,
+  onRemove,
 }: {
   item: ClothingItem
   onClick: () => void
+  onRemove: () => void
 }) {
   return (
     <div
@@ -55,17 +57,15 @@ export function ClothingItemCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-40">
-              <DropdownMenuItem>
-                <Plus className="size-3.5 mr-2" />
-                Add to outfit
-              </DropdownMenuItem>
-              <DropdownMenuItem>
-                <Pencil className="size-3.5 mr-2" />
-                Edit
-              </DropdownMenuItem>
-              <DropdownMenuItem>
-                <Archive className="size-3.5 mr-2" />
-                Archive
+              <DropdownMenuItem
+                className="text-destructive focus:text-destructive"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onRemove()
+                }}
+              >
+                <Trash2 className="size-3.5 mr-2" />
+                Remove item
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

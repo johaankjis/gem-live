@@ -6,8 +6,6 @@ import {
   Upload,
   Camera,
   Sparkles,
-  Bookmark,
-  LayoutGrid,
   ArrowRight,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -18,32 +16,19 @@ import { toast } from "@/hooks/use-toast"
 
 type CheckState = "upload" | "analyzing" | "results"
 
-const defaultScores = {
-  overall: 78,
-  fit: 85,
-  colorHarmony: 72,
-  occasionMatch: 80,
-  weatherApprop: 65,
+type StyleScores = {
+  overall: number
+  fit: number
+  colorHarmony: number
+  occasionMatch: number
+  weatherApprop: number
 }
-
-const defaultRecommendations = [
-  "Swap sneakers for loafers to elevate formality",
-  "Add a light outerwear layer for the current temperature",
-  "Consider a belt to tie the outfit together",
-  "Roll sleeves slightly for a more relaxed business casual look",
-]
-
-const defaultAlternatives = [
-  { name: "Brown Leather Boots", reason: "Better formality match" },
-  { name: "Charcoal Wool Blazer", reason: "Adds needed warmth" },
-  { name: "Navy Chinos", reason: "Stronger color harmony" },
-]
 
 export function StyleCheckContent() {
   const [state, setState] = useState<CheckState>("upload")
-  const [scores, setScores] = useState(defaultScores)
-  const [recommendations, setRecommendations] = useState(defaultRecommendations)
-  const [alternatives, setAlternatives] = useState(defaultAlternatives)
+  const [scores, setScores] = useState<StyleScores | null>(null)
+  const [recommendations, setRecommendations] = useState<string[]>([])
+  const [alternatives, setAlternatives] = useState<Array<{ name: string; reason: string }>>([])
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -53,6 +38,9 @@ export function StyleCheckContent() {
       try {
         const imageDataUrl = reader.result as string
         setPreviewUrl(imageDataUrl)
+        setScores(null)
+        setRecommendations([])
+        setAlternatives([])
         setState("analyzing")
 
         const response = await fetch("/api/style-check", {
@@ -69,7 +57,7 @@ export function StyleCheckContent() {
 
         const payload = (await response.json()) as {
           error?: string
-          scores?: typeof defaultScores
+          scores?: StyleScores
           recommendations?: string[]
           alternatives?: Array<{ name: string; reason: string }>
         }
@@ -78,13 +66,9 @@ export function StyleCheckContent() {
           throw new Error(payload.error ?? "Failed to analyze outfit")
         }
 
-        if (payload.scores) setScores(payload.scores)
-        if (Array.isArray(payload.recommendations) && payload.recommendations.length > 0) {
-          setRecommendations(payload.recommendations)
-        }
-        if (Array.isArray(payload.alternatives) && payload.alternatives.length > 0) {
-          setAlternatives(payload.alternatives)
-        }
+        setScores(payload.scores ?? null)
+        setRecommendations(Array.isArray(payload.recommendations) ? payload.recommendations : [])
+        setAlternatives(Array.isArray(payload.alternatives) ? payload.alternatives : [])
 
         setState("results")
       } catch (error) {
@@ -195,47 +179,55 @@ export function StyleCheckContent() {
           {state === "results" && (
             <>
               {/* Score Card */}
-              <Card>
-                <CardHeader>
-                  <CardTitle className="text-base flex items-center gap-2">
-                    <Sparkles className="size-4 text-accent" />
-                    Overall Score
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="flex items-center gap-4">
-                    <div className="relative size-20 shrink-0">
-                      <svg className="size-20 -rotate-90" viewBox="0 0 36 36">
-                        <path
-                          className="text-secondary"
-                          d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                        />
-                        <path
-                          className="text-accent"
-                          d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="3"
-                          strokeDasharray={`${scores.overall}, 100`}
-                          strokeLinecap="round"
-                        />
-                      </svg>
-                      <span className="absolute inset-0 flex items-center justify-center text-xl font-semibold">
-                        {scores.overall}
-                      </span>
+              {scores ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Sparkles className="size-4 text-accent" />
+                      Overall Score
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <div className="flex items-center gap-4">
+                      <div className="relative size-20 shrink-0">
+                        <svg className="size-20 -rotate-90" viewBox="0 0 36 36">
+                          <path
+                            className="text-secondary"
+                            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="3"
+                          />
+                          <path
+                            className="text-accent"
+                            d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="3"
+                            strokeDasharray={`${scores.overall}, 100`}
+                            strokeLinecap="round"
+                          />
+                        </svg>
+                        <span className="absolute inset-0 flex items-center justify-center text-xl font-semibold">
+                          {scores.overall}
+                        </span>
+                      </div>
+                      <div className="flex-1 space-y-2">
+                        <ScoreBar label="Fit" value={scores.fit} />
+                        <ScoreBar label="Color Harmony" value={scores.colorHarmony} />
+                        <ScoreBar label="Occasion" value={scores.occasionMatch} />
+                        <ScoreBar label="Weather" value={scores.weatherApprop} />
+                      </div>
                     </div>
-                    <div className="flex-1 space-y-2">
-                      <ScoreBar label="Fit" value={scores.fit} />
-                      <ScoreBar label="Color Harmony" value={scores.colorHarmony} />
-                      <ScoreBar label="Occasion" value={scores.occasionMatch} />
-                      <ScoreBar label="Weather" value={scores.weatherApprop} />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+                  </CardContent>
+                </Card>
+              ) : (
+                <Card className="border-dashed">
+                  <CardContent className="py-6 text-sm text-muted-foreground text-center">
+                    No score returned yet.
+                  </CardContent>
+                </Card>
+              )}
 
               {/* Recommendations */}
               <Card>
@@ -243,14 +235,18 @@ export function StyleCheckContent() {
                   <CardTitle className="text-base">Recommendations</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <ul className="space-y-2">
-                    {recommendations.map((rec, i) => (
-                      <li key={i} className="flex items-start gap-2 text-sm">
-                        <ArrowRight className="size-3.5 text-accent mt-0.5 shrink-0" />
-                        <span>{rec}</span>
-                      </li>
-                    ))}
-                  </ul>
+                  {recommendations.length > 0 ? (
+                    <ul className="space-y-2">
+                      {recommendations.map((rec, i) => (
+                        <li key={i} className="flex items-start gap-2 text-sm">
+                          <ArrowRight className="size-3.5 text-accent mt-0.5 shrink-0" />
+                          <span>{rec}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">No recommendations returned.</p>
+                  )}
                 </CardContent>
               </Card>
 
@@ -260,35 +256,23 @@ export function StyleCheckContent() {
                   <CardTitle className="text-base">Suggested Alternatives</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <div className="space-y-2">
-                    {alternatives.map((alt) => (
-                      <div key={alt.name} className="flex items-center gap-3 p-2.5 rounded-lg bg-secondary/50">
-                        <div className="size-10 rounded-lg bg-muted shrink-0" />
-                        <div className="flex-1 min-w-0">
-                          <p className="text-sm font-medium">{alt.name}</p>
-                          <p className="text-xs text-muted-foreground">{alt.reason}</p>
+                  {alternatives.length > 0 ? (
+                    <div className="space-y-2">
+                      {alternatives.map((alt) => (
+                        <div key={alt.name} className="flex items-center gap-3 p-2.5 rounded-lg bg-secondary/50">
+                          <div className="size-10 rounded-lg bg-muted shrink-0" />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium">{alt.name}</p>
+                            <p className="text-xs text-muted-foreground">{alt.reason}</p>
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">No alternatives returned.</p>
+                  )}
                 </CardContent>
               </Card>
-
-              {/* Actions */}
-              <div className="flex flex-wrap gap-2">
-                <Button className="gap-1.5">
-                  <Sparkles className="size-3.5" />
-                  Ask Copilot
-                </Button>
-                <Button variant="outline" className="gap-1.5">
-                  <LayoutGrid className="size-3.5" />
-                  Generate Outfit Board
-                </Button>
-                <Button variant="outline" className="gap-1.5">
-                  <Bookmark className="size-3.5" />
-                  Save as Outfit
-                </Button>
-              </div>
             </>
           )}
 

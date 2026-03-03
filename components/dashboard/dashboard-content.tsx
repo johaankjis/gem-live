@@ -124,6 +124,7 @@ export function DashboardContent() {
     user?.displayName?.trim().split(/\s+/)[0] ||
     user?.email?.split("@")[0] ||
     "there"
+  const hasWeather = weather.condition !== "Unavailable"
 
   return (
     <div className="flex flex-1 h-[calc(100vh-3.5rem)]">
@@ -143,20 +144,22 @@ export function DashboardContent() {
             </CardHeader>
             <CardContent className="space-y-4">
               {/* Weather */}
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                  <Thermometer className="size-4" />
-                  <span>{weather.temperatureF}&deg;F</span>
+              {hasWeather && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <Thermometer className="size-4" />
+                    <span>{weather.temperatureF}&deg;F</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <CloudRain className="size-4" />
+                    <span>{weather.condition}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                    <Wind className="size-4" />
+                    <span>{weather.windMph} mph</span>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                  <CloudRain className="size-4" />
-                  <span>{weather.condition}</span>
-                </div>
-                <div className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                  <Wind className="size-4" />
-                  <span>{weather.windMph} mph</span>
-                </div>
-              </div>
+              )}
 
               {/* Occasion selector */}
               <div className="flex flex-wrap gap-1.5">

@@ -18,11 +18,8 @@ type LiveResponse = {
 
 const FALLBACK: LiveResponse = {
   assistantMessage:
-    "I can see your wardrobe context. Hold up one piece and I will suggest matching tops, bottoms, and shoes in real time.",
-  matchSuggestions: [
-    { items: "Navy Chinos + White Sneakers", score: "High" },
-    { items: "Black Jeans + Brown Boots", score: "Medium" },
-  ],
+    "Live copilot is available. Ask for outfit guidance using your current camera view.",
+  matchSuggestions: [],
 }
 
 export async function POST(request: Request) {

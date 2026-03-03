@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
-import { chatMessages } from "@/lib/data"
 
 const suggestedPrompts = [
   "Plan outfits for the week",
@@ -16,9 +15,23 @@ const suggestedPrompts = [
 ]
 
 export function AICopilotPanel({ className }: { className?: string }) {
-  const [messages] = useState(chatMessages)
+  const [messages, setMessages] = useState<Array<{ id: string; role: "user"; content: string }>>([])
   const [input, setInput] = useState("")
   const [isLive, setIsLive] = useState(false)
+
+  const handleSend = () => {
+    const trimmed = input.trim()
+    if (!trimmed) return
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `msg-${Date.now()}`,
+        role: "user",
+        content: trimmed,
+      },
+    ])
+    setInput("")
+  }
 
   return (
     <div className={cn("flex flex-col border-l bg-card", className)}>
@@ -44,26 +57,32 @@ export function AICopilotPanel({ className }: { className?: string }) {
 
       <ScrollArea className="flex-1 h-0">
         <div className="flex flex-col gap-3 p-4">
-          {messages.map((msg) => (
-            <div
-              key={msg.id}
-              className={cn(
-                "flex flex-col gap-1 max-w-[85%]",
-                msg.role === "user" ? "self-end items-end" : "self-start items-start"
-              )}
-            >
+          {messages.length === 0 ? (
+            <div className="text-xs text-muted-foreground rounded-lg border border-dashed p-3 text-center">
+              Ask a question and start a new copilot thread.
+            </div>
+          ) : (
+            messages.map((msg) => (
               <div
+                key={msg.id}
                 className={cn(
-                  "rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed",
-                  msg.role === "user"
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-secondary text-secondary-foreground"
+                  "flex flex-col gap-1 max-w-[85%]",
+                  msg.role === "user" ? "self-end items-end" : "self-start items-start"
                 )}
               >
-                {msg.content}
+                <div
+                  className={cn(
+                    "rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed",
+                    msg.role === "user"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-secondary-foreground"
+                  )}
+                >
+                  {msg.content}
+                </div>
               </div>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </ScrollArea>
 
@@ -93,7 +112,7 @@ export function AICopilotPanel({ className }: { className?: string }) {
           <Button size="icon-sm" variant="ghost" aria-label="Voice input">
             <Mic className="size-4" />
           </Button>
-          <Button size="icon-sm" aria-label="Send message">
+          <Button size="icon-sm" aria-label="Send message" onClick={handleSend}>
             <Send className="size-4" />
           </Button>
         </div>

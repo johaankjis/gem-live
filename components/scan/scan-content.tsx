@@ -7,14 +7,11 @@ import {
   Check,
   X,
   Loader2,
-  ImagePlus,
-  Film,
   Sparkles,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Progress } from "@/components/ui/progress"
 import { cn } from "@/lib/utils"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
@@ -54,6 +51,7 @@ export function ScanContent() {
   const [step, setStep] = useState<ProcessingStep>("idle")
   const [items, setItems] = useState<DetectedItem[]>([])
   const [saved, setSaved] = useState(false)
+  const [sourceImageDataUrl, setSourceImageDataUrl] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const startProcessing = async (file: File) => {
@@ -64,6 +62,7 @@ export function ScanContent() {
       await sleep(400)
 
       const imageDataUrl = await fileToDataUrl(file)
+      setSourceImageDataUrl(imageDataUrl)
       setStep("tagging")
       await sleep(400)
 
@@ -149,7 +148,7 @@ export function ScanContent() {
       tags: item.tags.length > 0 ? item.tags : ["scanned", "ai-detected"],
       wearCount: 0,
       lastWorn: today,
-      image: "/placeholder.jpg",
+      image: sourceImageDataUrl ?? "",
       season: "All",
     }))
 
@@ -170,170 +169,131 @@ export function ScanContent() {
         </p>
       </div>
 
-      <Tabs defaultValue="upload" className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="upload" className="gap-1.5">
-            <ImagePlus className="size-3.5" />
-            Upload Photos
-          </TabsTrigger>
-          <TabsTrigger value="batch" className="gap-1.5">
-            <Film className="size-3.5" />
-            Closet Scan (Batch)
-          </TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="upload" className="space-y-4">
-          {/* Upload area */}
-          {step === "idle" && (
-            <Card className="border-dashed border-2">
-              <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-                <div className="size-14 rounded-2xl bg-secondary flex items-center justify-center mb-4">
-                  <Upload className="size-6 text-muted-foreground" />
-                </div>
-                <p className="font-medium mb-1">Drop photos here or click to upload</p>
-                <p className="text-sm text-muted-foreground mb-4 max-w-sm">
-                  For best results: good lighting, one item per photo, flat lay or hanger shots
-                </p>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={onFileSelected}
-                />
-                <div className="flex gap-2">
-                  <Button onClick={triggerFilePicker} className="gap-1.5">
-                    <Upload className="size-3.5" />
-                    Upload Photos
-                  </Button>
-                  <Button variant="outline" onClick={triggerFilePicker} className="gap-1.5">
-                    <Camera className="size-3.5" />
-                    Take Photo
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {/* Processing stepper */}
-          {step !== "idle" && step !== "done" && (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Processing your photos...</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <ProcessingStepRow
-                  label="Detecting items"
-                  status={step === "detecting" ? "active" : step === "tagging" || step === "categorizing" ? "done" : "pending"}
-                />
-                <ProcessingStepRow
-                  label="Tagging colors"
-                  status={step === "tagging" ? "active" : step === "categorizing" ? "done" : step === "detecting" ? "pending" : "pending"}
-                />
-                <ProcessingStepRow
-                  label="Categorizing"
-                  status={step === "categorizing" ? "active" : "pending"}
-                />
-                <Progress
-                  value={
-                    step === "detecting" ? 33 : step === "tagging" ? 66 : 90
-                  }
-                  className="h-1.5"
-                />
-              </CardContent>
-            </Card>
-          )}
-
-          {/* Review list */}
-          {step === "done" && (
-            <div className="space-y-4">
-              <div className="flex items-center gap-2">
-                <Sparkles className="size-4 text-accent" />
-                <h3 className="font-medium">
-                  Found {items.length} items - Review & confirm
-                </h3>
-              </div>
-
-              <div className="space-y-2">
-                {items.map((item) => (
-                  <Card key={item.id} className={cn("py-3", !item.approved && "opacity-50")}>
-                    <CardContent className="flex items-center gap-3">
-                      <div className="size-12 rounded-lg bg-secondary/60 shrink-0 flex items-center justify-center">
-                        <div className="size-6 rounded bg-muted" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium truncate">{item.name}</p>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <Badge variant="secondary" className="text-[10px] py-0">
-                            {item.category}
-                          </Badge>
-                          <Badge variant="secondary" className="text-[10px] py-0">
-                            {item.color}
-                          </Badge>
-                          <span className="text-[10px] text-muted-foreground ml-auto">
-                            {item.confidence}% confidence
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <Button
-                          size="icon-sm"
-                          variant={item.approved ? "default" : "outline"}
-                          className="size-7 rounded-full"
-                          onClick={() => toggleApproval(item.id)}
-                          aria-label={item.approved ? "Approved" : "Approve"}
-                        >
-                          <Check className="size-3.5" />
-                        </Button>
-                        <Button
-                          size="icon-sm"
-                          variant={!item.approved ? "destructive" : "outline"}
-                          className="size-7 rounded-full"
-                          onClick={() => toggleApproval(item.id)}
-                          aria-label="Reject"
-                        >
-                          <X className="size-3.5" />
-                        </Button>
-                      </div>
-                    </CardContent>
-                  </Card>
-                ))}
-              </div>
-
-              <Button className="w-full gap-1.5" onClick={saveApprovedItems} disabled={saved}>
-                <Check className="size-3.5" />
-                {saved
-                  ? "Saved to Closet"
-                  : `Save ${items.filter((i) => i.approved).length} items to Closet`}
+      {/* Upload area */}
+      {step === "idle" && (
+        <Card className="border-dashed border-2">
+          <CardContent className="flex flex-col items-center justify-center py-16 text-center">
+            <div className="size-14 rounded-2xl bg-secondary flex items-center justify-center mb-4">
+              <Upload className="size-6 text-muted-foreground" />
+            </div>
+            <p className="font-medium mb-1">Drop photos here or click to upload</p>
+            <p className="text-sm text-muted-foreground mb-4 max-w-sm">
+              For best results: good lighting, one item per photo, flat lay or hanger shots
+            </p>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={onFileSelected}
+            />
+            <div className="flex gap-2">
+              <Button onClick={triggerFilePicker} className="gap-1.5">
+                <Upload className="size-3.5" />
+                Upload Photos
+              </Button>
+              <Button variant="outline" onClick={triggerFilePicker} className="gap-1.5">
+                <Camera className="size-3.5" />
+                Take Photo
               </Button>
             </div>
-          )}
-        </TabsContent>
+          </CardContent>
+        </Card>
+      )}
 
-        <TabsContent value="batch" className="space-y-4">
-          <Card className="border-dashed border-2">
-            <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-              <div className="size-14 rounded-2xl bg-secondary flex items-center justify-center mb-4">
-                <Film className="size-6 text-muted-foreground" />
-              </div>
-              <p className="font-medium mb-1">Upload a closet video or multiple photos</p>
-              <p className="text-sm text-muted-foreground mb-4 max-w-sm">
-                Record a short video panning across your closet, or upload multiple photos at once
-              </p>
-              <div className="flex gap-2">
-                <Button className="gap-1.5">
-                  <Film className="size-3.5" />
-                  Upload Video
-                </Button>
-                <Button variant="outline" className="gap-1.5">
-                  <ImagePlus className="size-3.5" />
-                  Upload Photos
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
+      {/* Processing stepper */}
+      {step !== "idle" && step !== "done" && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Processing your photos...</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <ProcessingStepRow
+              label="Detecting items"
+              status={step === "detecting" ? "active" : step === "tagging" || step === "categorizing" ? "done" : "pending"}
+            />
+            <ProcessingStepRow
+              label="Tagging colors"
+              status={step === "tagging" ? "active" : step === "categorizing" ? "done" : step === "detecting" ? "pending" : "pending"}
+            />
+            <ProcessingStepRow
+              label="Categorizing"
+              status={step === "categorizing" ? "active" : "pending"}
+            />
+            <Progress
+              value={
+                step === "detecting" ? 33 : step === "tagging" ? 66 : 90
+              }
+              className="h-1.5"
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Review list */}
+      {step === "done" && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-2">
+            <Sparkles className="size-4 text-accent" />
+            <h3 className="font-medium">
+              Found {items.length} items - Review & confirm
+            </h3>
+          </div>
+
+          <div className="space-y-2">
+            {items.map((item) => (
+              <Card key={item.id} className={cn("py-3", !item.approved && "opacity-50")}>
+                <CardContent className="flex items-center gap-3">
+                  <div className="size-12 rounded-lg bg-secondary/60 shrink-0 flex items-center justify-center">
+                    <div className="size-6 rounded bg-muted" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <p className="text-sm font-medium truncate">{item.name}</p>
+                    <div className="flex items-center gap-1.5 mt-0.5">
+                      <Badge variant="secondary" className="text-[10px] py-0">
+                        {item.category}
+                      </Badge>
+                      <Badge variant="secondary" className="text-[10px] py-0">
+                        {item.color}
+                      </Badge>
+                      <span className="text-[10px] text-muted-foreground ml-auto">
+                        {item.confidence}% confidence
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="icon-sm"
+                      variant={item.approved ? "default" : "outline"}
+                      className="size-7 rounded-full"
+                      onClick={() => toggleApproval(item.id)}
+                      aria-label={item.approved ? "Approved" : "Approve"}
+                    >
+                      <Check className="size-3.5" />
+                    </Button>
+                    <Button
+                      size="icon-sm"
+                      variant={!item.approved ? "destructive" : "outline"}
+                      className="size-7 rounded-full"
+                      onClick={() => toggleApproval(item.id)}
+                      aria-label="Reject"
+                    >
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+
+          <Button className="w-full gap-1.5" onClick={saveApprovedItems} disabled={saved}>
+            <Check className="size-3.5" />
+            {saved
+              ? "Saved to Closet"
+              : `Save ${items.filter((i) => i.approved).length} items to Closet`}
+          </Button>
+        </div>
+      )}
     </div>
   )
 }
