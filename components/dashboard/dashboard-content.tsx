@@ -34,6 +34,7 @@ export function DashboardContent() {
     styleScore,
     saveRecommendation,
     markOutfitWorn,
+    user,
   } = useClosetCopilot()
 
   const [selectedOccasion, setSelectedOccasion] = useState("Casual")
@@ -119,6 +120,11 @@ export function DashboardContent() {
     })
   }
 
+  const firstName =
+    user?.displayName?.trim().split(/\s+/)[0] ||
+    user?.email?.split("@")[0] ||
+    "there"
+
   return (
     <div className="flex flex-1 h-[calc(100vh-3.5rem)]">
       <div className="flex-1 overflow-y-auto">
@@ -128,7 +134,7 @@ export function DashboardContent() {
             <CardHeader>
               <div className="flex flex-col gap-1">
                 <CardTitle className="text-2xl md:text-3xl font-semibold tracking-tight font-sans">
-                  Good morning, Johaan
+                  Good morning, {firstName}
                 </CardTitle>
                 <p className="text-muted-foreground text-sm">
                   Real-time recommendations tuned to {selectedOccasion.toLowerCase()}.

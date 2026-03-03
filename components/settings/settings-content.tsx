@@ -17,6 +17,8 @@ import {
 } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { cn } from "@/lib/utils"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import { toast } from "@/hooks/use-toast"
 
 const colorPreferences = [
   { name: "Black", hex: "#1a1a1a" },
@@ -30,10 +32,41 @@ const colorPreferences = [
 ]
 
 export function SettingsContent() {
+  const { user, authReady, isSyncing, signInWithGoogle, signOut, isFirebaseConfigured } = useClosetCopilot()
   const [selectedColors, setSelectedColors] = useState(["Black", "Navy", "White"])
   const [tempUnit, setTempUnit] = useState("fahrenheit")
   const [fitPreference, setFitPreference] = useState([5])
   const [formalityDefault, setFormalityDefault] = useState([4])
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle()
+      toast({
+        title: "Signed in",
+        description: "Your wardrobe now syncs with Firestore.",
+      })
+    } catch (error) {
+      toast({
+        title: "Sign in failed",
+        description: error instanceof Error ? error.message : "Could not sign in with Google.",
+      })
+    }
+  }
+
+  const handleSignOut = async () => {
+    try {
+      await signOut()
+      toast({
+        title: "Signed out",
+        description: "Switched back to local mode on this device.",
+      })
+    } catch (error) {
+      toast({
+        title: "Sign out failed",
+        description: error instanceof Error ? error.message : "Could not sign out.",
+      })
+    }
+  }
 
   const toggleColor = (color: string) => {
     setSelectedColors((prev) =>
@@ -62,14 +95,41 @@ export function SettingsContent() {
         <CardContent className="space-y-4">
           <div className="flex items-center gap-4">
             <div className="size-16 rounded-full bg-accent text-accent-foreground flex items-center justify-center text-xl font-semibold">
-              JD
+              {(user?.displayName?.[0] ?? user?.email?.[0] ?? "G").toUpperCase()}
             </div>
             <div>
-              <p className="font-medium">Johaan</p>
-              <p className="text-sm text-muted-foreground">johaan@email.com</p>
-              <Badge variant="secondary" className="mt-1 text-[10px]">Free Plan</Badge>
+              <p className="font-medium">{user?.displayName ?? "Guest User"}</p>
+              <p className="text-sm text-muted-foreground">{user?.email ?? "Not signed in"}</p>
+              <Badge variant="secondary" className="mt-1 text-[10px]">
+                {user ? "Firebase Synced" : "Local Mode"}
+              </Badge>
             </div>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {!isFirebaseConfigured && (
+              <Badge variant="destructive" className="text-[10px]">
+                Firebase config missing
+              </Badge>
+            )}
+            {isSyncing && (
+              <Badge variant="secondary" className="text-[10px]">
+                Syncing...
+              </Badge>
+            )}
+          </div>
+          {user ? (
+            <Button variant="outline" className="w-full sm:w-auto" onClick={handleSignOut} disabled={isSyncing}>
+              Sign Out
+            </Button>
+          ) : (
+            <Button
+              className="w-full sm:w-auto"
+              onClick={handleSignIn}
+              disabled={!authReady || isSyncing || !isFirebaseConfigured}
+            >
+              Sign In with Google
+            </Button>
+          )}
         </CardContent>
       </Card>
 

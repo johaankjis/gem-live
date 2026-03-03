@@ -15,10 +15,49 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { toast } from "@/hooks/use-toast"
+
+function getInitials(displayName: string | null, email: string | null) {
+  const source = displayName?.trim() || email?.trim() || "User"
+  const parts = source.split(/[\s@._-]+/).filter(Boolean)
+  if (parts.length === 0) return "U"
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+}
 
 export function AppHeader() {
   const { setTheme } = useTheme()
-  const { weather } = useClosetCopilot()
+  const { weather, user, signOut, signInWithGoogle, authReady, isSyncing } = useClosetCopilot()
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle()
+      toast({
+        title: "Signed in",
+        description: "Connected to your Firebase account.",
+      })
+    } catch (error) {
+      toast({
+        title: "Sign in failed",
+        description: error instanceof Error ? error.message : "Could not sign in.",
+      })
+    }
+  }
+
+  const handleSignOut = async () => {
+    try {
+      await signOut()
+      toast({
+        title: "Signed out",
+        description: "You are now using local mode.",
+      })
+    } catch (error) {
+      toast({
+        title: "Sign out failed",
+        description: error instanceof Error ? error.message : "Could not sign out.",
+      })
+    }
+  }
 
   return (
     <header className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b bg-background/95 backdrop-blur-sm px-4">
@@ -55,15 +94,27 @@ export function AppHeader() {
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Profile menu">
               <Avatar className="size-7">
-                <AvatarFallback className="bg-accent text-accent-foreground text-xs">JD</AvatarFallback>
+                <AvatarFallback className="bg-accent text-accent-foreground text-xs">
+                  {getInitials(user?.displayName ?? null, user?.email ?? null)}
+                </AvatarFallback>
               </Avatar>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem>Profile</DropdownMenuItem>
+            <DropdownMenuItem disabled>
+              {user?.email ?? (authReady ? "Not signed in" : "Checking session...")}
+            </DropdownMenuItem>
             <DropdownMenuItem>Settings</DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem>Sign out</DropdownMenuItem>
+            {user ? (
+              <DropdownMenuItem disabled={isSyncing} onClick={handleSignOut}>
+                {isSyncing ? "Syncing..." : "Sign out"}
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem disabled={!authReady || isSyncing} onClick={handleSignIn}>
+                Sign in with Google
+              </DropdownMenuItem>
+            )}
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

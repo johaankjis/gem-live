@@ -27,6 +27,15 @@ import {
   SidebarSeparator,
 } from "@/components/ui/sidebar"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+
+function getInitials(displayName: string | null, email: string | null) {
+  const source = displayName?.trim() || email?.trim() || "Guest"
+  const parts = source.split(/[\s@._-]+/).filter(Boolean)
+  if (parts.length === 0) return "G"
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase()
+}
 
 const navItems = [
   { title: "Dashboard", href: "/", icon: LayoutDashboard },
@@ -44,6 +53,10 @@ const settingsItems = [
 
 export function AppSidebar() {
   const pathname = usePathname()
+  const { user } = useClosetCopilot()
+
+  const displayName = user?.displayName ?? "Guest User"
+  const email = user?.email ?? "Not signed in"
 
   return (
     <Sidebar variant="sidebar" collapsible="icon">
@@ -105,11 +118,13 @@ export function AppSidebar() {
       <SidebarFooter className="p-4">
         <div className="flex items-center gap-2.5 group-data-[collapsible=icon]:justify-center">
           <Avatar className="size-8">
-            <AvatarFallback className="bg-accent text-accent-foreground text-xs">JD</AvatarFallback>
+            <AvatarFallback className="bg-accent text-accent-foreground text-xs">
+              {getInitials(user?.displayName ?? null, user?.email ?? null)}
+            </AvatarFallback>
           </Avatar>
           <div className="flex flex-col group-data-[collapsible=icon]:hidden">
-            <span className="text-sm font-medium">Johaan</span>
-            <span className="text-[11px] text-muted-foreground leading-none">johaan@email.com</span>
+            <span className="text-sm font-medium">{displayName}</span>
+            <span className="text-[11px] text-muted-foreground leading-none">{email}</span>
           </div>
         </div>
       </SidebarFooter>
