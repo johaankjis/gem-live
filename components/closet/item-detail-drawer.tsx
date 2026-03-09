@@ -1,18 +1,20 @@
 "use client"
 
+import { useState } from "react"
+import { ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Separator } from "@/components/ui/separator"
 import {
   Sheet,
   SheetContent,
+  SheetDescription,
   SheetHeader,
   SheetTitle,
-  SheetDescription,
 } from "@/components/ui/sheet"
-import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import { Slider } from "@/components/ui/slider"
-import { Separator } from "@/components/ui/separator"
-import { Trash2 } from "lucide-react"
-import type { ClothingItem } from "@/lib/data"
+import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 
 const colorMap: Record<string, string> = {
   black: "#1a1a1a",
@@ -26,6 +28,25 @@ const colorMap: Record<string, string> = {
   "light blue": "#93c5fd",
 }
 
+function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
+  const normalized = status?.trim().toLowerCase()
+  if (!normalized) return "processing"
+  if (["queued", "pending", "submitted"].includes(normalized)) return "queued"
+  if (["running", "processing", "in_progress", "executing"].includes(normalized)) return "processing"
+  if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
+  if (["failed", "error", "cancelled", "canceled", "blocked"].includes(normalized)) return "failed"
+  return "processing"
+}
+
+function modelStatusLabel(status?: ClothingModel3d["status"]) {
+  if (!status || status === "not_requested") return "Not requested"
+  if (status === "queued") return "Queued"
+  if (status === "processing") return "Processing"
+  if (status === "ready") return "Ready"
+  if (status === "blocked") return "Blocked"
+  return "Failed"
+}
+
 export function ItemDetailDrawer({
   item,
   open,
@@ -37,23 +58,131 @@ export function ItemDetailDrawer({
   onRemove: (itemId: string) => void
   onClose: () => void
 }) {
+  const { updateItem } = useClosetCopilot()
+  const [isRefreshingModel, setIsRefreshingModel] = useState(false)
+
   if (!item) return null
+
+  const refreshModelStatus = async () => {
+    if (!item.model3d?.taskId) return
+
+    try {
+      setIsRefreshingModel(true)
+      const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
+        cache: "no-store",
+      })
+      const payload = (await response.json()) as {
+        error?: string
+        status?: string
+        modelUrl?: string
+        thumbnailUrl?: string
+        previewUrl?: string
+      }
+
+      if (!response.ok) {
+        throw new Error(payload.error ?? "Could not refresh the 3D model status.")
+      }
+
+      const status = normalizeModelStatus(payload.status)
+      updateItem(item.id, {
+        model3d: {
+          provider: "tripo",
+          status,
+          taskId: item.model3d.taskId,
+          modelUrl: payload.modelUrl,
+          thumbnailUrl: payload.thumbnailUrl,
+          previewUrl: payload.previewUrl,
+          completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
+        },
+      })
+    } catch (error) {
+      updateItem(item.id, {
+        model3d: {
+          provider: "tripo",
+          status: "failed",
+          taskId: item.model3d.taskId,
+          error: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
+        },
+      })
+    } finally {
+      setIsRefreshingModel(false)
+    }
+  }
 
   return (
     <Sheet open={open} onOpenChange={onClose}>
-      <SheetContent className="w-full sm:max-w-md overflow-y-auto">
+      <SheetContent className="w-full overflow-y-auto sm:max-w-md">
         <SheetHeader>
           <SheetTitle>{item.name}</SheetTitle>
-          <SheetDescription>{item.category} &middot; {item.material}</SheetDescription>
+          <SheetDescription>
+            {item.category} &middot; {item.material}
+          </SheetDescription>
         </SheetHeader>
 
-        <div className="p-4 space-y-6">
-          {/* Image */}
-          <div className="aspect-square rounded-xl bg-secondary/60 flex items-center justify-center">
-            <div className="size-24 rounded-xl bg-muted/80" />
+        <div className="space-y-6 p-4">
+          <div className="aspect-square overflow-hidden rounded-xl bg-secondary/60">
+            {item.image ? (
+              <img src={item.image} alt={item.name} className="h-full w-full object-cover" />
+            ) : (
+              <div className="flex h-full items-center justify-center">
+                <div className="size-24 rounded-xl bg-muted/80" />
+              </div>
+            )}
           </div>
 
-          {/* Colors */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <label className="text-sm font-medium">3D Model</label>
+              <Badge variant={item.model3d?.status === "ready" ? "default" : "secondary"}>
+                {modelStatusLabel(item.model3d?.status)}
+              </Badge>
+            </div>
+            {item.model3d?.error ? (
+              <p className="text-sm text-muted-foreground">{item.model3d.error}</p>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                {item.model3d?.status === "ready"
+                  ? "This item has a generated 3D wardrobe asset."
+                  : "3D generation status is tracked here when available."}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {item.model3d?.taskId && item.model3d.status !== "ready" ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="gap-1.5"
+                  onClick={refreshModelStatus}
+                  disabled={isRefreshingModel}
+                >
+                  {isRefreshingModel ? (
+                    <Loader2 className="size-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="size-3.5" />
+                  )}
+                  Refresh Status
+                </Button>
+              ) : null}
+              {item.model3d?.previewUrl ? (
+                <Button type="button" variant="outline" size="sm" className="gap-1.5" asChild>
+                  <a href={item.model3d.previewUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink className="size-3.5" />
+                    Preview
+                  </a>
+                </Button>
+              ) : null}
+              {item.model3d?.modelUrl ? (
+                <Button type="button" variant="outline" size="sm" className="gap-1.5" asChild>
+                  <a href={item.model3d.modelUrl} target="_blank" rel="noreferrer">
+                    <ExternalLink className="size-3.5" />
+                    Open Model
+                  </a>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
           <div className="space-y-2">
             <label className="text-sm font-medium">Colors</label>
             <div className="flex flex-wrap gap-2">
@@ -69,7 +198,6 @@ export function ItemDetailDrawer({
             </div>
           </div>
 
-          {/* Warmth */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium">Warmth Level</label>
@@ -78,7 +206,6 @@ export function ItemDetailDrawer({
             <Slider defaultValue={[item.warmth]} max={10} step={1} />
           </div>
 
-          {/* Formality */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-sm font-medium">Formality</label>
@@ -87,7 +214,6 @@ export function ItemDetailDrawer({
             <Slider defaultValue={[item.formality]} max={10} step={1} />
           </div>
 
-          {/* Tags */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Tags</label>
             <div className="flex flex-wrap gap-1.5">
@@ -101,12 +227,18 @@ export function ItemDetailDrawer({
 
           <Separator />
 
-          {/* Stats */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Wear History</label>
             <div className="flex items-center gap-4 text-sm text-muted-foreground">
               <span>Worn {item.wearCount} times</span>
-              <span>Last: {new Date(item.lastWorn).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}</span>
+              <span>
+                Last:{" "}
+                {new Date(item.lastWorn).toLocaleDateString("en-US", {
+                  month: "long",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+              </span>
             </div>
           </div>
 

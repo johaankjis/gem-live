@@ -32,6 +32,8 @@ export function ClothingItemCard({
   onClick: () => void
   onRemove: () => void
 }) {
+  const modelStatus = item.model3d?.status
+
   return (
     <div
       role="button"
@@ -40,9 +42,26 @@ export function ClothingItemCard({
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
       className="group flex flex-col rounded-xl border bg-card text-left transition-all hover:shadow-md hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring outline-none cursor-pointer"
     >
-      {/* Image placeholder */}
       <div className="aspect-square rounded-t-xl bg-secondary/60 flex items-center justify-center relative overflow-hidden">
-        <div className="size-12 rounded-lg bg-muted/80" />
+        {item.image ? (
+          <img src={item.image} alt={item.name} className="h-full w-full object-cover" />
+        ) : (
+          <div className="size-12 rounded-lg bg-muted/80" />
+        )}
+        {modelStatus && modelStatus !== "not_requested" ? (
+          <Badge
+            variant={modelStatus === "ready" ? "default" : "secondary"}
+            className="absolute left-1.5 top-1.5 py-0 text-[10px]"
+          >
+            {modelStatus === "ready"
+              ? "3D ready"
+              : modelStatus === "failed"
+                ? "3D failed"
+                : modelStatus === "blocked"
+                  ? "3D blocked"
+                  : "3D processing"}
+          </Badge>
+        ) : null}
         <div className="absolute top-1.5 right-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

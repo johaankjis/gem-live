@@ -22,7 +22,7 @@ import {
   googleAuthProvider,
   isFirebaseConfigured,
 } from "@/lib/firebase/client"
-import { type ClothingItem, type Outfit } from "@/lib/data"
+import { normalizeClothingItem, type ClothingItem, type Outfit } from "@/lib/data"
 import {
   calculateCoverageData,
   calculateStyleScore,
@@ -70,6 +70,7 @@ type ClosetCopilotContextValue = {
   isSyncing: boolean
   isFirebaseConfigured: boolean
   addItems: (incomingItems: ClothingItem[]) => void
+  updateItem: (itemId: string, updates: Partial<ClothingItem>) => void
   removeItem: (itemId: string) => void
   saveRecommendation: (recommendation: OutfitRecommendation, occasion: string) => Outfit
   markOutfitWorn: (outfitId: string, itemIds?: string[]) => void
@@ -117,7 +118,9 @@ function isDemoOutfit(outfit: Outfit) {
 }
 
 function normalizeState(source: PersistedState | null): { items: ClothingItem[]; outfits: Outfit[] } {
-  const items = (Array.isArray(source?.items) ? source.items : []).filter((item) => !isDemoItem(item))
+  const items = (Array.isArray(source?.items) ? source.items : [])
+    .filter((item) => !isDemoItem(item))
+    .map(normalizeClothingItem)
   const itemIds = new Set(items.map((item) => item.id))
   const outfits = (Array.isArray(source?.outfits) ? source.outfits : [])
     .filter((outfit) => !isDemoOutfit(outfit))
@@ -235,9 +238,26 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
   const addItems = useCallback((incomingItems: ClothingItem[]) => {
     setItems((prevItems) => {
       const existingIds = new Set(prevItems.map((item) => item.id))
-      const uniqueIncoming = incomingItems.filter((item) => !existingIds.has(item.id))
+      const uniqueIncoming = incomingItems
+        .map(normalizeClothingItem)
+        .filter((item) => !existingIds.has(item.id))
       return [...uniqueIncoming, ...prevItems]
     })
+  }, [])
+
+  const updateItem = useCallback((itemId: string, updates: Partial<ClothingItem>) => {
+    setItems((prevItems) =>
+      prevItems.map((item) =>
+        item.id === itemId
+          ? normalizeClothingItem({
+              ...item,
+              ...updates,
+              sourceImage: updates.sourceImage ?? item.sourceImage,
+              model3d: updates.model3d ?? item.model3d,
+            })
+          : item
+      )
+    )
   }, [])
 
   const removeItem = useCallback((itemId: string) => {
@@ -336,6 +356,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       isSyncing,
       isFirebaseConfigured,
       addItems,
+      updateItem,
       removeItem,
       saveRecommendation,
       markOutfitWorn,
@@ -355,6 +376,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       isSyncing,
       isFirebaseConfigured,
       addItems,
+      updateItem,
       removeItem,
       saveRecommendation,
       markOutfitWorn,

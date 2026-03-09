@@ -13,6 +13,8 @@ type ScanItem = {
 }
 
 type ScanResponse = {
+  imageAccepted?: boolean
+  rejectionReason?: string
   items: ScanItem[]
 }
 
@@ -44,14 +46,27 @@ export async function POST(request: Request) {
     const aiResponse = await callGeminiJson<ScanResponse>({
       prompt: [
         "You are a fashion inventory classifier.",
-        "Detect visible clothing items from the image.",
-        "Return strict JSON: {\"items\":[{\"name\":string,\"category\":\"Tops|Bottoms|Shoes|Outerwear|Accessories\",\"color\":string,\"material\":string,\"warmth\":number 1-10,\"formality\":number 1-10,\"tags\":string[],\"confidence\":number 1-100}]}",
+        "Only accept images that show clothing items by themselves, such as flat lays or hanger shots.",
+        "Reject images where a person is wearing the clothing, a mannequin is wearing it, or body parts materially block the garment.",
+        "If the image should be rejected, return imageAccepted=false, a short rejectionReason, and items=[].",
+        "If the image is acceptable, detect visible clothing items from the image and return imageAccepted=true.",
+        "Return strict JSON: {\"imageAccepted\":boolean,\"rejectionReason\":string,\"items\":[{\"name\":string,\"category\":\"Tops|Bottoms|Shoes|Outerwear|Accessories\",\"color\":string,\"material\":string,\"warmth\":number 1-10,\"formality\":number 1-10,\"tags\":string[],\"confidence\":number 1-100}]}",
         "If unsure, still output best estimate with lower confidence.",
       ].join(" "),
       image,
       temperature: 0.1,
       maxOutputTokens: 1500,
     })
+
+    if (aiResponse.imageAccepted === false) {
+      return NextResponse.json({
+        imageAccepted: false,
+        rejectionReason:
+          aiResponse.rejectionReason?.trim() ||
+          "Use a flat lay or hanger photo with the clothing item by itself.",
+        items: [],
+      })
+    }
 
     const sanitizedItems = (aiResponse.items ?? [])
       .filter((item) => item?.name)
@@ -67,8 +82,7 @@ export async function POST(request: Request) {
         confidence: clamp(Number(item.confidence ?? 65), 1, 100),
         approved: true,
       }))
-
-    return NextResponse.json({ items: sanitizedItems })
+    return NextResponse.json({ imageAccepted: true, items: sanitizedItems })
   } catch (error) {
     const message = error instanceof Error ? error.message : "Failed to scan image"
     return NextResponse.json({ error: message }, { status: 500 })

@@ -39,6 +39,9 @@ export function ClosetContent() {
     .sort((a, b) => {
       if (sortBy === "most-worn") return b.wearCount - a.wearCount
       if (sortBy === "least-worn") return a.wearCount - b.wearCount
+      if (sortBy === "recent") {
+        return new Date(b.createdAt ?? b.lastWorn).getTime() - new Date(a.createdAt ?? a.lastWorn).getTime()
+      }
       return 0
     })
   const hasActiveFilters = search.trim().length > 0 || category !== "All" || season !== "All Seasons"
