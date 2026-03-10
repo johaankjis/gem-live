@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { Search, ScanLine, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -13,12 +13,12 @@ import {
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/use-mobile"
+import { DEFAULT_CLOTHING_CATEGORIES } from "@/lib/data"
 import { ClothingItemCard } from "./clothing-item-card"
 import { ItemDetailDrawer } from "./item-detail-drawer"
 import { ClosetStagePanel } from "./closet-stage-panel"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
-const categories = ["All", "Tops", "Bottoms", "Shoes", "Outerwear", "Accessories"]
 const seasons = ["All Seasons", "Summer", "Winter"]
 
 export function ClosetContent() {
@@ -35,6 +35,14 @@ export function ClosetContent() {
   useEffect(() => {
     setMounted(true)
   }, [])
+
+  const categories = useMemo(() => {
+    const values = new Set<string>(DEFAULT_CLOTHING_CATEGORIES)
+    for (const item of items) {
+      if (item.category.trim()) values.add(item.category)
+    }
+    return ["All", ...Array.from(values)]
+  }, [items])
 
   const filtered = items
     .filter((item) => {

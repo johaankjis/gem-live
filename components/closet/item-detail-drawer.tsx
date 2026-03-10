@@ -13,21 +13,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Slider } from "@/components/ui/slider"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 import { NativeModelViewer } from "./native-model-viewer"
-
-const colorMap: Record<string, string> = {
-  black: "#1a1a1a",
-  white: "#f5f5f5",
-  navy: "#1e3a5f",
-  grey: "#9ca3af",
-  brown: "#8b4513",
-  blue: "#3b82f6",
-  charcoal: "#36454f",
-  olive: "#6b8e23",
-  "light blue": "#93c5fd",
-}
 
 function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
   const normalized = status?.trim().toLowerCase()
@@ -115,9 +102,7 @@ export function ItemDetailDrawer({
       <SheetContent className="w-full overflow-y-auto sm:max-w-md">
         <SheetHeader>
           <SheetTitle>{item.name}</SheetTitle>
-          <SheetDescription>
-            {item.category} &middot; {item.material}
-          </SheetDescription>
+          <SheetDescription>{item.category}</SheetDescription>
         </SheetHeader>
 
         <div className="space-y-6 p-4">
@@ -147,13 +132,7 @@ export function ItemDetailDrawer({
             </div>
             {item.model3d?.error ? (
               <p className="text-sm text-muted-foreground">{item.model3d.error}</p>
-            ) : (
-              <p className="text-sm text-muted-foreground">
-                {item.model3d?.status === "ready"
-                  ? "This item has a generated GLB asset and now renders directly inside the app."
-                  : "3D generation status is tracked here when available."}
-              </p>
-            )}
+            ) : null}
             <div className="flex flex-wrap gap-2">
               {item.model3d?.taskId && item.model3d.status !== "ready" ? (
                 <Button
@@ -172,48 +151,6 @@ export function ItemDetailDrawer({
                   Refresh Status
                 </Button>
               ) : null}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-sm font-medium">Colors</label>
-            <div className="flex flex-wrap gap-2">
-              {item.colors.map((c) => (
-                <div key={c} className="flex items-center gap-1.5">
-                  <span
-                    className="size-4 rounded-full border"
-                    style={{ backgroundColor: colorMap[c.toLowerCase()] || "#d1d5db" }}
-                  />
-                  <span className="text-sm">{c}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-medium">Warmth Level</label>
-              <span className="text-sm text-muted-foreground">{item.warmth}/10</span>
-            </div>
-            <Slider defaultValue={[item.warmth]} max={10} step={1} />
-          </div>
-
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-sm font-medium">Formality</label>
-              <span className="text-sm text-muted-foreground">{item.formality}/10</span>
-            </div>
-            <Slider defaultValue={[item.formality]} max={10} step={1} />
-          </div>
-
-          <div className="space-y-2">
-            <label className="text-sm font-medium">Tags</label>
-            <div className="flex flex-wrap gap-1.5">
-              {item.tags.map((tag) => (
-                <Badge key={tag} variant="secondary" className="text-xs font-normal">
-                  {tag}
-                </Badge>
-              ))}
             </div>
           </div>
 

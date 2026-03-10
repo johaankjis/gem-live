@@ -1,11 +1,19 @@
 "use client"
 
-import { useRef, useState, type ChangeEvent } from "react"
+import { useMemo, useRef, useState, type ChangeEvent } from "react"
 import { getDownloadURL, ref, uploadString } from "firebase/storage"
-import { Camera, Check, Loader2, Upload } from "lucide-react"
+import { Camera, Check, ChevronsUpDown, Loader2, Plus, Upload } from "lucide-react"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command"
 import {
   Dialog,
   DialogContent,
@@ -16,25 +24,16 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
 import { firebaseStorage } from "@/lib/firebase/client"
-import type { ClothingItem, ClothingModel3d } from "@/lib/data"
+import { cn } from "@/lib/utils"
+import {
+  DEFAULT_CLOTHING_CATEGORIES,
+  type ClothingItem,
+  type ClothingModel3d,
+} from "@/lib/data"
 import { toast } from "@/hooks/use-toast"
-
-const CATEGORY_OPTIONS: ClothingItem["category"][] = [
-  "Tops",
-  "Bottoms",
-  "Shoes",
-  "Outerwear",
-  "Accessories",
-]
 
 type ModelTaskPayload = {
   error?: string
@@ -48,8 +47,22 @@ type ModelTaskPayload = {
 type PendingItemDraft = {
   imageDataUrl: string
   name: string
-  category: ClothingItem["category"] | ""
+  category: string
   generate3d: boolean
+}
+
+function normalizeCategoryInput(value: string) {
+  return value.trim().replace(/\s+/g, " ")
+}
+
+function formatCategoryLabel(value: string) {
+  const normalized = normalizeCategoryInput(value)
+  if (!normalized) return ""
+
+  return normalized
+    .split(" ")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(" ")
 }
 
 function sleep(ms: number) {
@@ -86,13 +99,38 @@ async function uploadSourceImage(itemId: string, imageDataUrl: string) {
 }
 
 export function ScanContent() {
-  const { addItems, updateItem, user, signInWithGoogle, authReady, isSyncing, isFirebaseConfigured } =
+  const { items, addItems, updateItem, user, signInWithGoogle, authReady, isSyncing, isFirebaseConfigured } =
     useClosetCopilot()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [isPreparing, setIsPreparing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [draft, setDraft] = useState<PendingItemDraft | null>(null)
+  const [categoryPickerOpen, setCategoryPickerOpen] = useState(false)
+  const [categoryQuery, setCategoryQuery] = useState("")
   const canGenerate3d = Boolean(user && firebaseStorage)
+  const categoryOptions = useMemo(() => {
+    const unique = new Map<string, string>()
+
+    for (const category of DEFAULT_CLOTHING_CATEGORIES) {
+      unique.set(category.toLowerCase(), category)
+    }
+
+    for (const item of items) {
+      const normalized = normalizeCategoryInput(item.category)
+      if (!normalized) continue
+      unique.set(normalized.toLowerCase(), normalized)
+    }
+
+    return Array.from(unique.values()).sort((a, b) => a.localeCompare(b))
+  }, [items])
+
+  const normalizedCategoryQuery = normalizeCategoryInput(categoryQuery)
+  const filteredCategoryOptions = normalizedCategoryQuery
+    ? categoryOptions.filter((category) => category.toLowerCase().includes(normalizedCategoryQuery.toLowerCase()))
+    : categoryOptions
+  const exactCategoryMatch = categoryOptions.find(
+    (category) => category.toLowerCase() === normalizedCategoryQuery.toLowerCase()
+  )
 
   const syncModelTask = async (itemId: string, taskId: string) => {
     for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -225,6 +263,8 @@ export function ScanContent() {
         category: "",
         generate3d: canGenerate3d,
       })
+      setCategoryPickerOpen(false)
+      setCategoryQuery("")
     } catch (error) {
       toast({
         title: "Upload failed",
@@ -238,6 +278,8 @@ export function ScanContent() {
   const closeDraft = () => {
     if (isSaving) return
     setDraft(null)
+    setCategoryPickerOpen(false)
+    setCategoryQuery("")
   }
 
   const handleSignIn = async () => {
@@ -259,7 +301,8 @@ export function ScanContent() {
     if (!draft) return
 
     const trimmedName = draft.name.trim()
-    if (!trimmedName || !draft.category) {
+    const normalizedCategory = normalizeCategoryInput(draft.category)
+    if (!trimmedName || !normalizedCategory) {
       toast({
         title: "Missing details",
         description: "Enter an item name and category before saving.",
@@ -277,7 +320,7 @@ export function ScanContent() {
       const item: ClothingItem = {
         id: itemId,
         name: trimmedName,
-        category: draft.category,
+        category: normalizedCategory,
         colors: [],
         material: "Unknown",
         warmth: 5,
@@ -418,25 +461,74 @@ export function ScanContent() {
 
               <div className="space-y-2">
                 <Label htmlFor="item-category">Category</Label>
-                <Select
-                  value={draft.category}
-                  onValueChange={(value) =>
-                    setDraft((current) =>
-                      current ? { ...current, category: value as ClothingItem["category"] } : current
-                    )
-                  }
-                >
-                  <SelectTrigger id="item-category" className="w-full">
-                    <SelectValue placeholder="Select a category" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {CATEGORY_OPTIONS.map((category) => (
-                      <SelectItem key={category} value={category}>
-                        {category}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <Popover open={categoryPickerOpen} onOpenChange={setCategoryPickerOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      id="item-category"
+                      type="button"
+                      variant="outline"
+                      role="combobox"
+                      aria-expanded={categoryPickerOpen}
+                      className="w-full justify-between font-normal"
+                    >
+                      <span className={cn("truncate", !draft.category && "text-muted-foreground")}>
+                        {draft.category || "Select a category"}
+                      </span>
+                      <ChevronsUpDown className="ml-2 size-4 shrink-0 opacity-50" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+                    <Command shouldFilter={false}>
+                      <CommandInput
+                        placeholder="Select an option or create one"
+                        value={categoryQuery}
+                        onValueChange={setCategoryQuery}
+                      />
+                      <CommandList>
+                        <CommandEmpty>No matching categories.</CommandEmpty>
+                        <CommandGroup>
+                          {filteredCategoryOptions.map((category) => (
+                            <CommandItem
+                              key={category}
+                              value={category}
+                              onSelect={() => {
+                                setDraft((current) => (current ? { ...current, category } : current))
+                                setCategoryPickerOpen(false)
+                                setCategoryQuery("")
+                              }}
+                            >
+                              <Check
+                                className={cn(
+                                  "size-4",
+                                  draft.category.toLowerCase() === category.toLowerCase()
+                                    ? "opacity-100"
+                                    : "opacity-0"
+                                )}
+                              />
+                              {category}
+                            </CommandItem>
+                          ))}
+                          {normalizedCategoryQuery && !exactCategoryMatch ? (
+                            <CommandItem
+                              value={`create-${normalizedCategoryQuery}`}
+                              onSelect={() => {
+                                const createdCategory = formatCategoryLabel(normalizedCategoryQuery)
+                                setDraft((current) =>
+                                  current ? { ...current, category: createdCategory } : current
+                                )
+                                setCategoryPickerOpen(false)
+                                setCategoryQuery("")
+                              }}
+                            >
+                              <Plus className="size-4" />
+                              Create <span className="font-medium">{formatCategoryLabel(normalizedCategoryQuery)}</span>
+                            </CommandItem>
+                          ) : null}
+                        </CommandGroup>
+                      </CommandList>
+                    </Command>
+                  </PopoverContent>
+                </Popover>
               </div>
 
               <div className="flex items-center justify-between rounded-lg border p-3">

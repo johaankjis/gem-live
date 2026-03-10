@@ -15,30 +15,6 @@ function modelStatusLabel(status?: ClothingModel3d["status"]) {
   return "Failed"
 }
 
-function modelStageMessage(item: ClothingItem) {
-  if (!item.model3d || item.model3d.status === "not_requested") {
-    return "This item does not have a generated 3D asset yet. Upload it with 3D generation enabled to turn this panel into the live wardrobe stage."
-  }
-
-  if (item.model3d.status === "ready" && item.model3d.modelUrl) {
-    return "This item has a native in-app 3D render now, so the garment can stay inside your closet flow instead of bouncing out to the provider preview."
-  }
-
-  if (item.model3d.status === "ready") {
-    return "The GLB model is loaded directly in the app. This is the right base for a Fortnite-style wardrobe stage with camera movement, outfits, and transitions."
-  }
-
-  if (item.model3d.status === "blocked") {
-    return item.model3d.error ?? "3D generation is blocked until storage uploads are available for this item."
-  }
-
-  if (item.model3d.status === "failed") {
-    return item.model3d.error ?? "The provider could not generate a model for this garment."
-  }
-
-  return "The 3D model is still being generated. Keep this item selected and refresh its status from the details drawer."
-}
-
 export function ClosetStagePanel({
   item,
   onOpenDetails,
@@ -136,8 +112,6 @@ export function ClosetStagePanel({
                 )}
               </div>
             </div>
-
-            <p className="text-sm leading-6 text-muted-foreground">{modelStageMessage(item)}</p>
 
             <div className="flex flex-wrap gap-2">
               <Button type="button" size="sm" onClick={onOpenDetails}>

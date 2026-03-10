@@ -1,3 +1,11 @@
+export const DEFAULT_CLOTHING_CATEGORIES = [
+  "Tops",
+  "Bottoms",
+  "Shoes",
+  "Outerwear",
+  "Accessories",
+] as const
+
 export type ItemImageSource =
   | {
       kind: "data-url"
@@ -23,7 +31,7 @@ export type ClothingModel3d = {
 export type ClothingItem = {
   id: string
   name: string
-  category: "Tops" | "Bottoms" | "Shoes" | "Outerwear" | "Accessories"
+  category: string
   colors: string[]
   material: string
   warmth: number
