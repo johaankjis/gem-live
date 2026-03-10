@@ -19,13 +19,8 @@ import {
   PlusSquare,
 } from "lucide-react"
 import {
-  getAI,
-  getLiveGenerativeModel,
-  GoogleAIBackend,
-  ResponseModality,
   startAudioConversation,
   type AudioConversationController,
-  type LiveSession,
 } from "firebase/ai"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Button } from "@/components/ui/button"
@@ -42,7 +37,10 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import { toast } from "@/hooks/use-toast"
-import { firebaseApp, isFirebaseConfigured } from "@/lib/firebase/client"
+import {
+  connectGeminiLiveSession,
+  type GeminiLiveSession,
+} from "@/lib/client/gemini-live"
 
 type LiveMode = "scan" | "outfit-build" | "style-check"
 type ConnectionState = "disconnected" | "connecting" | "live" | "paused"
@@ -84,6 +82,10 @@ function extractAssistantText(message: {
   return `${transcriptionText}${partText}`.trim()
 }
 
+function asAudioConversationSession(session: GeminiLiveSession) {
+  return session as Parameters<typeof startAudioConversation>[0]
+}
+
 export function LiveVisionContent() {
   const router = useRouter()
   const { addLiveCapture, liveCaptures } = useClosetCopilot()
@@ -106,7 +108,7 @@ export function LiveVisionContent() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const frameIntervalRef = useRef<number | null>(null)
-  const liveSessionRef = useRef<LiveSession | null>(null)
+  const liveSessionRef = useRef<GeminiLiveSession | null>(null)
   const audioControllerRef = useRef<AudioConversationController | null>(null)
   const closedRef = useRef(false)
   const assistantStreamMessageIdRef = useRef<string | null>(null)
@@ -246,14 +248,6 @@ export function LiveVisionContent() {
   }
 
   const startLive = async () => {
-    if (!isFirebaseConfigured || !firebaseApp) {
-      toast({
-        title: "Firebase AI not configured",
-        description: "Missing Firebase web config for live session.",
-      })
-      return
-    }
-
     try {
       closedRef.current = false
       setConnectionState("connecting")
@@ -267,19 +261,11 @@ export function LiveVisionContent() {
       streamRef.current = stream
       setCameraStream(stream)
 
-      const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() })
-      const liveModel = getLiveGenerativeModel(ai, {
+      const session = await connectGeminiLiveSession({
         model: liveModelName,
-        generationConfig: {
-          responseModalities: [ResponseModality.AUDIO],
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-        },
         systemInstruction:
           "You are Closet Copilot, a concise real-time stylist. The user may be wearing the outfit they want advice on. Prioritize practical fit feedback, styling suggestions, and help them decide which pieces are worth saving to their closet after they capture a frame.",
       })
-
-      const session = await liveModel.connect()
       liveSessionRef.current = session
       liveSessionIdRef.current = `live-session-${Date.now()}`
       sessionCaptureIdsRef.current = []
@@ -297,7 +283,7 @@ export function LiveVisionContent() {
       )
 
       if (!isMuted) {
-        audioControllerRef.current = await startAudioConversation(session)
+        audioControllerRef.current = await startAudioConversation(asAudioConversationSession(session))
       }
 
       if (autoDetect) {
@@ -369,7 +355,7 @@ export function LiveVisionContent() {
 
     if (isMuted) {
       try {
-        audioControllerRef.current = await startAudioConversation(session)
+        audioControllerRef.current = await startAudioConversation(asAudioConversationSession(session))
         setIsMuted(false)
       } catch (error) {
         toast({
