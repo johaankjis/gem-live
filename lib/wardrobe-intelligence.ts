@@ -19,24 +19,10 @@ export type OutfitRecommendation = {
   reasoning: string
 }
 
-export type CoverageDatum = {
-  label: "Casual" | "Business" | "Formal" | "Cold Weather" | "Rain"
-  value: number
-}
-
 export type WardrobeGap = {
   category: string
   priority: "High" | "Medium" | "Low"
   description: string
-}
-
-export type ShoppingRecommendation = {
-  id: string
-  name: string
-  outfitROI: number
-  matchPercent: number
-  reason: string
-  priceRange: string
 }
 
 type OccasionProfile = {
@@ -251,26 +237,6 @@ export function generateOutfitRecommendations(params: {
     }))
 }
 
-export function calculateCoverageData(items: ClothingItem[]): CoverageDatum[] {
-  const total = Math.max(items.length, 1)
-  const casualCount = items.filter((item) => item.formality <= 4).length
-  const businessCount = items.filter((item) => item.formality >= 5 && item.formality <= 8).length
-  const formalCount = items.filter((item) => item.formality >= 8).length
-  const coldCount = items.filter((item) => item.warmth >= 7).length
-  const rainReadyCount = items.filter((item) => isRainReady(item)).length
-
-  const toPercent = (value: number, targetWeight: number) =>
-    clamp(Math.round((value / Math.max(total * targetWeight, 1)) * 100), 0, 100)
-
-  return [
-    { label: "Casual", value: toPercent(casualCount, 0.35) },
-    { label: "Business", value: toPercent(businessCount, 0.25) },
-    { label: "Formal", value: toPercent(formalCount, 0.2) },
-    { label: "Cold Weather", value: toPercent(coldCount, 0.3) },
-    { label: "Rain", value: toPercent(rainReadyCount, 0.15) },
-  ]
-}
-
 export function generateWardrobeGaps(items: ClothingItem[]): WardrobeGap[] {
   const outerwearCount = items.filter((item) => item.category === "Outerwear").length
   const formalShoesCount = items.filter(
@@ -322,45 +288,6 @@ export function generateWardrobeGaps(items: ClothingItem[]): WardrobeGap[] {
   }
 
   return gaps
-}
-
-export function generateShoppingRecommendations(
-  items: ClothingItem[],
-  gaps: WardrobeGap[]
-): ShoppingRecommendation[] {
-  const neutralItems = items.filter((item) =>
-    item.colors.some((color) => ["Black", "White", "Navy", "Grey", "Charcoal", "Brown"].includes(color))
-  ).length
-  const closetSize = Math.max(items.length, 1)
-
-  return gaps.slice(0, 3).map((gap, index) => {
-    const baseMatch = clamp(Math.round((neutralItems / closetSize) * 100), 35, 88)
-    const priorityBoost = gap.priority === "High" ? 8 : gap.priority === "Medium" ? 4 : 0
-    const matchPercent = clamp(baseMatch + priorityBoost - index * 4, 30, 92)
-    const outfitROI = clamp(Math.round((closetSize / 2) * (matchPercent / 100)), 8, 24)
-
-    const recommendationByGap: Record<string, { name: string; priceRange: string }> = {
-      "Versatile Jacket": { name: "Navy Blazer", priceRange: "$90-$220" },
-      "Neutral Dress Shoe": { name: "Tan Derby Shoes", priceRange: "$120-$260" },
-      "Rain Layer": { name: "Technical Rain Shell", priceRange: "$80-$190" },
-      "Smart Accessory": { name: "Minimal Leather Belt", priceRange: "$35-$90" },
-      "Seasonal Color Piece": { name: "Olive Overshirt", priceRange: "$70-$160" },
-    }
-
-    const mapped = recommendationByGap[gap.category] ?? {
-      name: gap.category,
-      priceRange: "$60-$180",
-    }
-
-    return {
-      id: `shop-${gap.category.toLowerCase().replace(/\s+/g, "-")}`,
-      name: mapped.name,
-      outfitROI,
-      matchPercent,
-      reason: `${gap.description} Estimated compatibility with ${matchPercent}% of your current closet.`,
-      priceRange: mapped.priceRange,
-    }
-  })
 }
 
 export function calculateStyleScore(items: ClothingItem[]) {

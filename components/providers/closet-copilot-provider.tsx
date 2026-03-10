@@ -24,9 +24,7 @@ import {
 } from "@/lib/firebase/client"
 import { normalizeClothingItem, type ClothingItem, type Outfit } from "@/lib/data"
 import {
-  calculateCoverageData,
   calculateStyleScore,
-  generateShoppingRecommendations,
   generateWardrobeGaps,
   recommendationToOutfit,
   type OutfitRecommendation,
@@ -50,6 +48,21 @@ type PersistedState = {
   updatedAt?: string
 }
 
+function removeUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((entry) => removeUndefinedDeep(entry)) as T
+  }
+
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value).flatMap(([key, entry]) =>
+      entry === undefined ? [] : [[key, removeUndefinedDeep(entry)]]
+    )
+    return Object.fromEntries(entries) as T
+  }
+
+  return value
+}
+
 export type AuthUser = {
   uid: string
   displayName: string | null
@@ -61,9 +74,7 @@ type ClosetCopilotContextValue = {
   items: ClothingItem[]
   outfits: Outfit[]
   weather: WeatherSnapshot
-  coverageData: ReturnType<typeof calculateCoverageData>
   wardrobeGaps: ReturnType<typeof generateWardrobeGaps>
-  shoppingRecommendations: ReturnType<typeof generateShoppingRecommendations>
   styleScore: number
   user: AuthUser | null
   authReady: boolean
@@ -189,11 +200,11 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
               await setDoc(
                 userStateDoc(firebaseUser.uid),
-                {
+                removeUndefinedDeep({
                   items: normalized.items,
                   outfits: normalized.outfits,
                   updatedAt: new Date().toISOString(),
-                },
+                }),
                 { merge: true }
               )
             }
@@ -228,7 +239,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     }
 
     if (user && firestoreDb) {
-      void setDoc(userStateDoc(user.uid), payload, { merge: true })
+      void setDoc(userStateDoc(user.uid), removeUndefinedDeep(payload), { merge: true })
       return
     }
 
@@ -334,12 +345,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     await firebaseSignOut(firebaseAuth)
   }, [])
 
-  const coverageData = useMemo(() => calculateCoverageData(items), [items])
   const wardrobeGaps = useMemo(() => generateWardrobeGaps(items), [items])
-  const shoppingRecommendations = useMemo(
-    () => generateShoppingRecommendations(items, wardrobeGaps),
-    [items, wardrobeGaps]
-  )
   const styleScore = useMemo(() => calculateStyleScore(items), [items])
 
   const value = useMemo(
@@ -347,9 +353,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       items,
       outfits,
       weather,
-      coverageData,
       wardrobeGaps,
-      shoppingRecommendations,
       styleScore,
       user,
       authReady,
@@ -367,9 +371,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       items,
       outfits,
       weather,
-      coverageData,
       wardrobeGaps,
-      shoppingRecommendations,
       styleScore,
       user,
       authReady,

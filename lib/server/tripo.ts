@@ -68,8 +68,25 @@ function getTripoApiKey() {
   return apiKey
 }
 
+function getTripoBaseUrl() {
+  let url: URL
+
+  try {
+    url = new URL(TRIPO_API_BASE_URL)
+  } catch {
+    throw new Error("Invalid TRIPO_API_BASE_URL")
+  }
+
+  const hostname = url.hostname.toLowerCase()
+  if (!hostname.includes("tripo3d.ai")) {
+    throw new Error("TRIPO_API_BASE_URL must point to api.tripo3d.ai")
+  }
+
+  return url.toString().replace(/\/+$/, "")
+}
+
 async function tripoFetch(path: string, init?: RequestInit) {
-  const response = await fetch(`${TRIPO_API_BASE_URL}${path}`, {
+  const response = await fetch(`${getTripoBaseUrl()}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",

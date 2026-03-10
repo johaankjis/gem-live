@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Search, ScanLine, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -22,12 +22,17 @@ const seasons = ["All Seasons", "Summer", "Winter"]
 
 export function ClosetContent() {
   const { items, removeItem } = useClosetCopilot()
+  const [mounted, setMounted] = useState(false)
   const [search, setSearch] = useState("")
   const [category, setCategory] = useState("All")
   const [season, setSeason] = useState("All Seasons")
   const [sortBy, setSortBy] = useState("most-worn")
   const [selectedItem, setSelectedItem] = useState<ClothingItem | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
 
   const filtered = items
     .filter((item) => {
@@ -116,17 +121,24 @@ export function ClosetContent() {
           </div>
 
           <div className="ml-auto">
-            <Select value={sortBy} onValueChange={setSortBy}>
-              <SelectTrigger className="h-8 text-xs w-36">
-                <SlidersHorizontal className="size-3 mr-1.5" />
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="most-worn">Most worn</SelectItem>
-                <SelectItem value="least-worn">Least worn</SelectItem>
-                <SelectItem value="recent">Recently added</SelectItem>
-              </SelectContent>
-            </Select>
+            {mounted ? (
+              <Select value={sortBy} onValueChange={setSortBy}>
+                <SelectTrigger className="h-8 w-36 text-xs">
+                  <SlidersHorizontal className="mr-1.5 size-3" />
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="most-worn">Most worn</SelectItem>
+                  <SelectItem value="least-worn">Least worn</SelectItem>
+                  <SelectItem value="recent">Recently added</SelectItem>
+                </SelectContent>
+              </Select>
+            ) : (
+              <Button variant="outline" size="sm" className="h-8 w-36 justify-start text-xs" disabled>
+                <SlidersHorizontal className="mr-1.5 size-3" />
+                Most worn
+              </Button>
+            )}
           </div>
         </div>
       </div>

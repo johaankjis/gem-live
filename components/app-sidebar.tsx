@@ -9,7 +9,6 @@ import {
   ScanLine,
   CheckCircle,
   Video,
-  ShoppingBag,
   Settings,
   Sparkles,
 } from "lucide-react"
@@ -44,7 +43,6 @@ const navItems = [
   { title: "Scan & Add", href: "/scan", icon: ScanLine },
   { title: "Style Check", href: "/style-check", icon: CheckCircle },
   { title: "Live Vision", href: "/live-vision", icon: Video },
-  { title: "Shop Smarter", href: "/shop", icon: ShoppingBag },
 ]
 
 const settingsItems = [

@@ -7,7 +7,6 @@ import {
   Shirt,
   Bookmark,
   Video,
-  ShoppingBag,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 
@@ -16,7 +15,6 @@ const navItems = [
   { title: "Closet", href: "/closet", icon: Shirt },
   { title: "Live", href: "/live-vision", icon: Video },
   { title: "Outfits", href: "/outfits", icon: Bookmark },
-  { title: "Shop", href: "/shop", icon: ShoppingBag },
 ]
 
 export function BottomNav() {
