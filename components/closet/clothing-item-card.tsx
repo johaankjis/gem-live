@@ -9,6 +9,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { cn } from "@/lib/utils"
 import type { ClothingItem } from "@/lib/data"
 
 const colorMap: Record<string, string> = {
@@ -25,10 +26,12 @@ const colorMap: Record<string, string> = {
 
 export function ClothingItemCard({
   item,
+  selected = false,
   onClick,
   onRemove,
 }: {
   item: ClothingItem
+  selected?: boolean
   onClick: () => void
   onRemove: () => void
 }) {
@@ -40,7 +43,10 @@ export function ClothingItemCard({
       tabIndex={0}
       onClick={onClick}
       onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
-      className="group flex flex-col rounded-xl border bg-card text-left transition-all hover:shadow-md hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring outline-none cursor-pointer"
+      className={cn(
+        "group flex flex-col rounded-xl border bg-card text-left transition-all hover:shadow-md hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring outline-none cursor-pointer",
+        selected && "border-primary shadow-md ring-1 ring-primary/30"
+      )}
     >
       <div className="aspect-square rounded-t-xl bg-secondary/60 flex items-center justify-center relative overflow-hidden">
         {item.image ? (

@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { ExternalLink, Loader2, RefreshCw, Trash2 } from "lucide-react"
+import { Loader2, RefreshCw, Trash2 } from "lucide-react"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/sheet"
 import { Slider } from "@/components/ui/slider"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
+import { NativeModelViewer } from "./native-model-viewer"
 
 const colorMap: Record<string, string> = {
   black: "#1a1a1a",
@@ -121,7 +122,14 @@ export function ItemDetailDrawer({
 
         <div className="space-y-6 p-4">
           <div className="aspect-square overflow-hidden rounded-xl bg-secondary/60">
-            {item.image ? (
+            {item.model3d?.status === "ready" && item.model3d.modelUrl ? (
+              <NativeModelViewer
+                src={item.model3d.modelUrl}
+                alt={`${item.name} 3D model`}
+                poster={item.model3d.thumbnailUrl ?? item.image}
+                className="relative h-full w-full"
+              />
+            ) : item.image ? (
               <img src={item.image} alt={item.name} className="h-full w-full object-cover" />
             ) : (
               <div className="flex h-full items-center justify-center">
@@ -142,7 +150,7 @@ export function ItemDetailDrawer({
             ) : (
               <p className="text-sm text-muted-foreground">
                 {item.model3d?.status === "ready"
-                  ? "This item has a generated 3D wardrobe asset."
+                  ? "This item has a generated GLB asset and now renders directly inside the app."
                   : "3D generation status is tracked here when available."}
               </p>
             )}
@@ -162,22 +170,6 @@ export function ItemDetailDrawer({
                     <RefreshCw className="size-3.5" />
                   )}
                   Refresh Status
-                </Button>
-              ) : null}
-              {item.model3d?.previewUrl ? (
-                <Button type="button" variant="outline" size="sm" className="gap-1.5" asChild>
-                  <a href={item.model3d.previewUrl} target="_blank" rel="noreferrer">
-                    <ExternalLink className="size-3.5" />
-                    Preview
-                  </a>
-                </Button>
-              ) : null}
-              {item.model3d?.modelUrl ? (
-                <Button type="button" variant="outline" size="sm" className="gap-1.5" asChild>
-                  <a href={item.model3d.modelUrl} target="_blank" rel="noreferrer">
-                    <ExternalLink className="size-3.5" />
-                    Open Model
-                  </a>
                 </Button>
               ) : null}
             </div>

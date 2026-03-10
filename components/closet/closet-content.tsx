@@ -12,9 +12,10 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { cn } from "@/lib/utils"
-import type { ClothingItem } from "@/lib/data"
+import { useIsMobile } from "@/hooks/use-mobile"
 import { ClothingItemCard } from "./clothing-item-card"
 import { ItemDetailDrawer } from "./item-detail-drawer"
+import { ClosetStagePanel } from "./closet-stage-panel"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
 const categories = ["All", "Tops", "Bottoms", "Shoes", "Outerwear", "Accessories"]
@@ -27,8 +28,9 @@ export function ClosetContent() {
   const [category, setCategory] = useState("All")
   const [season, setSeason] = useState("All Seasons")
   const [sortBy, setSortBy] = useState("most-worn")
-  const [selectedItem, setSelectedItem] = useState<ClothingItem | null>(null)
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
+  const isMobile = useIsMobile()
 
   useEffect(() => {
     setMounted(true)
@@ -50,6 +52,18 @@ export function ClosetContent() {
       return 0
     })
   const hasActiveFilters = search.trim().length > 0 || category !== "All" || season !== "All Seasons"
+  const selectedItem = filtered.find((item) => item.id === selectedItemId) ?? filtered[0] ?? null
+
+  useEffect(() => {
+    if (!selectedItem) {
+      setSelectedItemId(null)
+      return
+    }
+
+    if (selectedItem.id !== selectedItemId) {
+      setSelectedItemId(selectedItem.id)
+    }
+  }, [selectedItem, selectedItemId])
 
   return (
     <div className="p-4 md:p-6 lg:p-8 space-y-5">
@@ -143,32 +157,48 @@ export function ClosetContent() {
         </div>
       </div>
 
-      {/* Grid */}
-      {filtered.length > 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
-          {filtered.map((item) => (
-            <ClothingItemCard
-              key={item.id}
-              item={item}
-              onRemove={() => removeItem(item.id)}
-              onClick={() => {
-                setSelectedItem(item)
-                setDrawerOpen(true)
-              }}
-            />
-          ))}
+      <div className="xl:grid xl:grid-cols-[minmax(0,1.55fr)_minmax(380px,0.95fr)] xl:items-start xl:gap-6">
+        <div>
+          {filtered.length > 0 ? (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+              {filtered.map((item) => (
+                <ClothingItemCard
+                  key={item.id}
+                  item={item}
+                  selected={item.id === selectedItem?.id}
+                  onRemove={() => removeItem(item.id)}
+                  onClick={() => {
+                    setSelectedItemId(item.id)
+                    if (isMobile) {
+                      setDrawerOpen(true)
+                    }
+                  }}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center justify-center py-16 text-center">
+              <div className="mb-4 flex size-16 items-center justify-center rounded-2xl bg-secondary">
+                <Search className="size-7 text-muted-foreground" />
+              </div>
+              <p className="font-medium">{hasActiveFilters ? "No items found" : "Your closet is empty"}</p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {hasActiveFilters
+                  ? "Try adjusting your search or filters"
+                  : "Use Scan to Add to build your wardrobe."}
+              </p>
+            </div>
+          )}
         </div>
-      ) : (
-        <div className="flex flex-col items-center justify-center py-16 text-center">
-          <div className="size-16 rounded-2xl bg-secondary flex items-center justify-center mb-4">
-            <Search className="size-7 text-muted-foreground" />
-          </div>
-          <p className="font-medium">{hasActiveFilters ? "No items found" : "Your closet is empty"}</p>
-          <p className="text-sm text-muted-foreground mt-1">
-            {hasActiveFilters ? "Try adjusting your search or filters" : "Use Scan to Add to build your wardrobe."}
-          </p>
-        </div>
-      )}
+
+        <ClosetStagePanel
+          item={selectedItem}
+          onOpenDetails={() => {
+            if (!selectedItem) return
+            setDrawerOpen(true)
+          }}
+        />
+      </div>
 
       {/* Item Detail Drawer */}
       <ItemDetailDrawer
@@ -177,7 +207,7 @@ export function ClosetContent() {
         onRemove={(itemId) => {
           removeItem(itemId)
           setDrawerOpen(false)
-          setSelectedItem(null)
+          setSelectedItemId(null)
         }}
         onClose={() => setDrawerOpen(false)}
       />
