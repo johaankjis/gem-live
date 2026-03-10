@@ -35,6 +35,10 @@ export function DashboardContent() {
     saveRecommendation,
     markOutfitWorn,
     user,
+    signInWithGoogle,
+    authReady,
+    isSyncing,
+    isFirebaseConfigured,
   } = useClosetCopilot()
 
   const [selectedOccasion, setSelectedOccasion] = useState("Casual")
@@ -126,10 +130,55 @@ export function DashboardContent() {
     "there"
   const hasWeather = weather.condition !== "Unavailable"
 
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle()
+      toast({
+        title: "Signed in",
+        description: "Your wardrobe will now sync to Firebase.",
+      })
+    } catch (error) {
+      toast({
+        title: "Sign in failed",
+        description: error instanceof Error ? error.message : "Could not sign in with Google.",
+      })
+    }
+  }
+
   return (
     <div className="flex flex-1 h-[calc(100vh-3.5rem)]">
       <div className="flex-1 overflow-y-auto">
         <div className="p-4 md:p-6 lg:p-8 space-y-6">
+          {!user && (
+            <Card className="border-dashed bg-secondary/20">
+              <CardContent className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="space-y-1">
+                  <p className="font-medium">Log in to sync your wardrobe and generate 3D items</p>
+                  <p className="text-sm text-muted-foreground">
+                    Continue with Google to save your closet across devices and enable Tripo uploads.
+                  </p>
+                </div>
+                <div className="flex gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleSignIn}
+                    disabled={!authReady || isSyncing || !isFirebaseConfigured}
+                  >
+                    Log in
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={handleSignIn}
+                    disabled={!authReady || isSyncing || !isFirebaseConfigured}
+                  >
+                    Get started
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Hero Card */}
           <Card className="border-0 bg-secondary/30">
             <CardHeader>

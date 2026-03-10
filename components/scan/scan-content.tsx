@@ -2,37 +2,39 @@
 
 import { useRef, useState, type ChangeEvent } from "react"
 import { getDownloadURL, ref, uploadString } from "firebase/storage"
-import { Camera, Check, Loader2, Sparkles, Upload, X } from "lucide-react"
+import { Camera, Check, Loader2, Upload } from "lucide-react"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
-import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-import { Progress } from "@/components/ui/progress"
+import { Card, CardContent } from "@/components/ui/card"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { firebaseStorage } from "@/lib/firebase/client"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
-import { cn } from "@/lib/utils"
 import { toast } from "@/hooks/use-toast"
 
-type DetectedItem = {
-  id: string
-  name: string
-  category: ClothingItem["category"]
-  color: string
-  material: string
-  warmth: number
-  formality: number
-  tags: string[]
-  confidence: number
-  approved: boolean
-}
-
-type ScanPayload = {
-  error?: string
-  imageAccepted?: boolean
-  rejectionReason?: string
-  items?: DetectedItem[]
-}
+const CATEGORY_OPTIONS: ClothingItem["category"][] = [
+  "Tops",
+  "Bottoms",
+  "Shoes",
+  "Outerwear",
+  "Accessories",
+]
 
 type ModelTaskPayload = {
   error?: string
@@ -43,7 +45,12 @@ type ModelTaskPayload = {
   previewUrl?: string
 }
 
-type ProcessingStep = "idle" | "detecting" | "tagging" | "categorizing" | "done"
+type PendingItemDraft = {
+  imageDataUrl: string
+  name: string
+  category: ClothingItem["category"] | ""
+  generate3d: boolean
+}
 
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -79,13 +86,13 @@ async function uploadSourceImage(itemId: string, imageDataUrl: string) {
 }
 
 export function ScanContent() {
-  const { addItems, updateItem } = useClosetCopilot()
-  const [step, setStep] = useState<ProcessingStep>("idle")
-  const [items, setItems] = useState<DetectedItem[]>([])
-  const [saved, setSaved] = useState(false)
-  const [generate3d, setGenerate3d] = useState(true)
-  const [sourceImageDataUrl, setSourceImageDataUrl] = useState<string | null>(null)
+  const { addItems, updateItem, user, signInWithGoogle, authReady, isSyncing, isFirebaseConfigured } =
+    useClosetCopilot()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [isPreparing, setIsPreparing] = useState(false)
+  const [isSaving, setIsSaving] = useState(false)
+  const [draft, setDraft] = useState<PendingItemDraft | null>(null)
+  const canGenerate3d = Boolean(user && firebaseStorage)
 
   const syncModelTask = async (itemId: string, taskId: string) => {
     for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -178,78 +185,24 @@ export function ScanContent() {
 
       await syncModelTask(item.id, payload.taskId)
     } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to create a 3D model."
+      const blocked = message.toLowerCase().includes("storage/unauthorized")
       updateItem(item.id, {
         model3d: {
           provider: "tripo",
-          status: "failed",
-          error: error instanceof Error ? error.message : "Failed to create a 3D model.",
+          status: blocked ? "blocked" : "failed",
+          error: blocked
+            ? "Sign in and allow Firebase Storage uploads before generating 3D models."
+            : message,
           requestedAt: item.model3d?.requestedAt ?? new Date().toISOString(),
         },
       })
 
       toast({
-        title: "3D generation unavailable",
-        description:
-          error instanceof Error ? error.message : "The item was saved, but its 3D model could not be created.",
-      })
-    }
-  }
-
-  const startProcessing = async (file: File) => {
-    try {
-      setSaved(false)
-      setItems([])
-      setStep("detecting")
-      await sleep(400)
-
-      const imageDataUrl = await fileToDataUrl(file)
-      setSourceImageDataUrl(imageDataUrl)
-      setStep("tagging")
-      await sleep(400)
-
-      setStep("categorizing")
-      const response = await fetch("/api/scan", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ imageDataUrl }),
-      })
-
-      const payload = (await response.json()) as ScanPayload
-      if (!response.ok) {
-        throw new Error(payload.error ?? "Failed to analyze image")
-      }
-
-      if (payload.imageAccepted === false) {
-        throw new Error(
-          payload.rejectionReason ?? "Use a flat lay or hanger photo with the item by itself."
-        )
-      }
-
-      const detectedItems = Array.isArray(payload.items) ? payload.items : []
-      if (detectedItems.length === 0) {
-        throw new Error("No items detected. Try another photo with better lighting.")
-      }
-
-      setItems(
-        detectedItems.map((item, index) => ({
-          ...item,
-          id: item.id || `detected-${Date.now()}-${index}`,
-          approved: item.approved ?? true,
-        }))
-      )
-
-      setStep("done")
-      toast({
-        title: "Scan complete",
-        description: `Detected ${detectedItems.length} item${detectedItems.length === 1 ? "" : "s"}.`,
-      })
-    } catch (error) {
-      setStep("idle")
-      toast({
-        title: "Scan failed",
-        description: error instanceof Error ? error.message : "Could not analyze the photo.",
+        title: blocked ? "3D model blocked" : "3D generation unavailable",
+        description: blocked
+          ? "The item was saved, but 3D generation needs a signed-in user with Firebase Storage access."
+          : message,
       })
     }
   }
@@ -260,65 +213,89 @@ export function ScanContent() {
 
   const onFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
-    if (!file) return
-    await startProcessing(file)
     event.target.value = ""
-  }
+    if (!file) return
 
-  const toggleApproval = (id: string) => {
-    setItems((prev) => prev.map((item) => (item.id === id ? { ...item, approved: !item.approved } : item)))
-  }
-
-  const saveApprovedItems = () => {
-    const approved = items.filter((item) => item.approved)
-    if (approved.length === 0) {
+    try {
+      setIsPreparing(true)
+      const imageDataUrl = await fileToDataUrl(file)
+      setDraft({
+        imageDataUrl,
+        name: "",
+        category: "",
+        generate3d: canGenerate3d,
+      })
+    } catch (error) {
       toast({
-        title: "No items selected",
-        description: "Approve at least one item before saving.",
+        title: "Upload failed",
+        description: error instanceof Error ? error.message : "Could not read the selected image.",
+      })
+    } finally {
+      setIsPreparing(false)
+    }
+  }
+
+  const closeDraft = () => {
+    if (isSaving) return
+    setDraft(null)
+  }
+
+  const handleSignIn = async () => {
+    try {
+      await signInWithGoogle()
+      toast({
+        title: "Signed in",
+        description: "3D generation is now available for your uploads.",
+      })
+    } catch (error) {
+      toast({
+        title: "Sign in failed",
+        description: error instanceof Error ? error.message : "Could not sign in with Google.",
+      })
+    }
+  }
+
+  const saveDraftToCloset = async () => {
+    if (!draft) return
+
+    const trimmedName = draft.name.trim()
+    if (!trimmedName || !draft.category) {
+      toast({
+        title: "Missing details",
+        description: "Enter an item name and category before saving.",
       })
       return
     }
 
-    const timestamp = new Date().toISOString()
-    const today = timestamp.slice(0, 10)
-    const shouldAttempt3d = generate3d && approved.length === 1 && Boolean(sourceImageDataUrl)
+    try {
+      setIsSaving(true)
 
-    const generatedItems: ClothingItem[] = approved.map((item, index) => {
-      const id = `scan-${Date.now()}-${index}`
-      return {
-        id,
-        name: item.name,
-        category: item.category,
-        colors: [item.color],
-        material: item.material,
-        warmth: item.warmth,
-        formality: item.formality,
-        tags: item.tags.length > 0 ? item.tags : ["scanned", "ai-detected"],
+      const timestamp = new Date().toISOString()
+      const itemId = `scan-${Date.now()}`
+      const shouldGenerate3d = draft.generate3d && canGenerate3d
+
+      const item: ClothingItem = {
+        id: itemId,
+        name: trimmedName,
+        category: draft.category,
+        colors: [],
+        material: "Unknown",
+        warmth: 5,
+        formality: 5,
+        tags: ["uploaded"],
         wearCount: 0,
-        lastWorn: today,
-        image: sourceImageDataUrl ?? "",
-        sourceImage: sourceImageDataUrl
+        lastWorn: timestamp.slice(0, 10),
+        image: draft.imageDataUrl,
+        sourceImage: {
+          kind: "data-url",
+          url: draft.imageDataUrl,
+        },
+        model3d: shouldGenerate3d
           ? {
-              kind: "data-url",
-              url: sourceImageDataUrl,
+              provider: "tripo",
+              status: "queued",
+              requestedAt: timestamp,
             }
-          : undefined,
-        model3d: generate3d
-          ? shouldAttempt3d
-            ? {
-                provider: "tripo",
-                status: "queued",
-                requestedAt: timestamp,
-              }
-            : {
-                provider: "tripo",
-                status: "blocked",
-                requestedAt: timestamp,
-                error:
-                  approved.length !== 1
-                    ? "3D generation currently requires exactly one approved clothing item per photo."
-                    : "The source image is missing.",
-              }
           : {
               provider: "tripo",
               status: "not_requested",
@@ -326,48 +303,70 @@ export function ScanContent() {
         createdAt: timestamp,
         season: "All",
       }
-    })
 
-    addItems(generatedItems)
-    setSaved(true)
+      addItems([item])
+      setDraft(null)
 
-    if (generate3d && approved.length !== 1) {
       toast({
-        title: "Saved without 3D generation",
-        description: "For 3D wardrobe models, upload one clothing item per image.",
+        title: "Added to closet",
+        description: `${trimmedName} has been saved to your wardrobe.`,
       })
-    } else {
-      toast({
-        title: "Closet updated",
-        description: `Saved ${generatedItems.length} items to your wardrobe.`,
-      })
-    }
 
-    if (shouldAttempt3d && sourceImageDataUrl) {
-      void request3dModel(generatedItems[0], sourceImageDataUrl)
+      if (draft.generate3d && !canGenerate3d) {
+        toast({
+          title: "Saved without 3D model",
+          description: "Sign in to enable Firebase Storage uploads for Tripo generation.",
+        })
+      } else if (shouldGenerate3d) {
+        void request3dModel(item, draft.imageDataUrl)
+      }
+    } finally {
+      setIsSaving(false)
     }
   }
 
-  const approvedCount = items.filter((item) => item.approved).length
-
   return (
-    <div className="p-4 md:p-6 lg:p-8 space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Scan & Add</h1>
-        <p className="text-sm text-muted-foreground">
-          Add clothing items to your closet by uploading flat lays or hanger shots
-        </p>
-      </div>
+    <>
+      <div className="space-y-6 p-4 md:p-6 lg:p-8">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight">Scan & Add</h1>
+          <p className="text-sm text-muted-foreground">
+            Upload a clothing photo, then enter the item name and category yourself.
+          </p>
+        </div>
 
-      {step === "idle" && (
-        <Card className="border-dashed border-2">
+        {!user && (
+          <Card>
+            <CardContent className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <p className="font-medium">Sign in to enable 3D wardrobe models</p>
+                <p className="text-sm text-muted-foreground">
+                  Google sign-in is required before Firebase Storage can upload the source image for Tripo.
+                </p>
+              </div>
+              <Button
+                type="button"
+                onClick={handleSignIn}
+                disabled={!authReady || isSyncing || !isFirebaseConfigured}
+              >
+                Sign In with Google
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+
+        <Card className="border-2 border-dashed">
           <CardContent className="flex flex-col items-center justify-center py-16 text-center">
             <div className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-secondary">
-              <Upload className="size-6 text-muted-foreground" />
+              {isPreparing ? (
+                <Loader2 className="size-6 animate-spin text-muted-foreground" />
+              ) : (
+                <Upload className="size-6 text-muted-foreground" />
+              )}
             </div>
             <p className="mb-1 font-medium">Drop photos here or click to upload</p>
             <p className="mb-4 max-w-sm text-sm text-muted-foreground">
-              Best results come from one clothing item per image, good lighting, and no person wearing it.
+              Best results come from a clear photo of one clothing item by itself.
             </p>
             <input
               ref={fileInputRef}
@@ -377,163 +376,101 @@ export function ScanContent() {
               onChange={onFileSelected}
             />
             <div className="flex gap-2">
-              <Button onClick={triggerFilePicker} className="gap-1.5">
+              <Button onClick={triggerFilePicker} className="gap-1.5" disabled={isPreparing}>
                 <Upload className="size-3.5" />
-                Upload Photos
+                Upload Photo
               </Button>
-              <Button variant="outline" onClick={triggerFilePicker} className="gap-1.5">
+              <Button variant="outline" onClick={triggerFilePicker} className="gap-1.5" disabled={isPreparing}>
                 <Camera className="size-3.5" />
                 Take Photo
               </Button>
             </div>
           </CardContent>
         </Card>
-      )}
-
-      {step !== "idle" && step !== "done" && (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Processing your photos...</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <ProcessingStepRow
-              label="Detecting items"
-              status={
-                step === "detecting"
-                  ? "active"
-                  : step === "tagging" || step === "categorizing"
-                    ? "done"
-                    : "pending"
-              }
-            />
-            <ProcessingStepRow
-              label="Tagging colors"
-              status={step === "tagging" ? "active" : step === "categorizing" ? "done" : "pending"}
-            />
-            <ProcessingStepRow
-              label="Categorizing"
-              status={step === "categorizing" ? "active" : "pending"}
-            />
-            <Progress value={step === "detecting" ? 33 : step === "tagging" ? 66 : 90} className="h-1.5" />
-          </CardContent>
-        </Card>
-      )}
-
-      {step === "done" && (
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <Sparkles className="size-4 text-accent" />
-            <h3 className="font-medium">Found {items.length} items - Review & confirm</h3>
-          </div>
-
-          <Card>
-            <CardContent className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between">
-              <div className="space-y-1">
-                <p className="text-sm font-medium">Generate a 3D wardrobe model</p>
-                <p className="text-sm text-muted-foreground">
-                  Works best when the photo contains exactly one standalone clothing item.
-                </p>
-              </div>
-              <Switch checked={generate3d} onCheckedChange={setGenerate3d} aria-label="Generate 3D wardrobe model" />
-            </CardContent>
-          </Card>
-
-          <div className="space-y-2">
-            {items.map((item) => (
-              <Card key={item.id} className={cn("py-3", !item.approved && "opacity-50")}>
-                <CardContent className="flex items-center gap-3">
-                  <div className="size-12 shrink-0 overflow-hidden rounded-lg bg-secondary/60">
-                    {sourceImageDataUrl ? (
-                      <img src={sourceImageDataUrl} alt={item.name} className="h-full w-full object-cover" />
-                    ) : (
-                      <div className="flex h-full items-center justify-center">
-                        <div className="size-6 rounded bg-muted" />
-                      </div>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium">{item.name}</p>
-                    <div className="mt-0.5 flex items-center gap-1.5">
-                      <Badge variant="secondary" className="py-0 text-[10px]">
-                        {item.category}
-                      </Badge>
-                      <Badge variant="secondary" className="py-0 text-[10px]">
-                        {item.color}
-                      </Badge>
-                      <span className="ml-auto text-[10px] text-muted-foreground">
-                        {item.confidence}% confidence
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      size="icon-sm"
-                      variant={item.approved ? "default" : "outline"}
-                      className="size-7 rounded-full"
-                      onClick={() => toggleApproval(item.id)}
-                      aria-label={item.approved ? "Approved" : "Approve"}
-                    >
-                      <Check className="size-3.5" />
-                    </Button>
-                    <Button
-                      size="icon-sm"
-                      variant={!item.approved ? "destructive" : "outline"}
-                      className="size-7 rounded-full"
-                      onClick={() => toggleApproval(item.id)}
-                      aria-label="Reject"
-                    >
-                      <X className="size-3.5" />
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            ))}
-          </div>
-
-          <Button className="w-full gap-1.5" onClick={saveApprovedItems} disabled={saved}>
-            <Check className="size-3.5" />
-            {saved ? "Saved to Closet" : `Save ${approvedCount} items to Closet`}
-          </Button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ProcessingStepRow({
-  label,
-  status,
-}: {
-  label: string
-  status: "pending" | "active" | "done"
-}) {
-  return (
-    <div className="flex items-center gap-3">
-      <div
-        className={cn(
-          "flex size-6 shrink-0 items-center justify-center rounded-full",
-          status === "done" && "bg-accent text-accent-foreground",
-          status === "active" && "bg-accent/20 text-accent",
-          status === "pending" && "bg-secondary text-muted-foreground"
-        )}
-      >
-        {status === "done" ? (
-          <Check className="size-3.5" />
-        ) : status === "active" ? (
-          <Loader2 className="size-3.5 animate-spin" />
-        ) : (
-          <div className="size-2 rounded-full bg-muted-foreground/40" />
-        )}
       </div>
-      <span
-        className={cn(
-          "text-sm",
-          status === "active" && "font-medium",
-          status === "pending" && "text-muted-foreground"
-        )}
-      >
-        {label}
-      </span>
-    </div>
+
+      <Dialog open={Boolean(draft)} onOpenChange={(open) => (!open ? closeDraft() : undefined)}>
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Add item to closet</DialogTitle>
+            <DialogDescription>
+              Review the photo, type the item name, and choose the category you want to save.
+            </DialogDescription>
+          </DialogHeader>
+
+          {draft ? (
+            <div className="space-y-5">
+              <div className="overflow-hidden rounded-xl border bg-secondary/40">
+                <img src={draft.imageDataUrl} alt="Uploaded clothing item" className="h-72 w-full object-cover" />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="item-name">Item name</Label>
+                <Input
+                  id="item-name"
+                  value={draft.name}
+                  onChange={(event) =>
+                    setDraft((current) => (current ? { ...current, name: event.target.value } : current))
+                  }
+                  placeholder="Black linen shirt"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="item-category">Category</Label>
+                <Select
+                  value={draft.category}
+                  onValueChange={(value) =>
+                    setDraft((current) =>
+                      current ? { ...current, category: value as ClothingItem["category"] } : current
+                    )
+                  }
+                >
+                  <SelectTrigger id="item-category" className="w-full">
+                    <SelectValue placeholder="Select a category" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CATEGORY_OPTIONS.map((category) => (
+                      <SelectItem key={category} value={category}>
+                        {category}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="flex items-center justify-between rounded-lg border p-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">Generate 3D model</p>
+                  <p className="text-sm text-muted-foreground">
+                    {canGenerate3d
+                      ? "Starts a Tripo job after the item is added to the closet."
+                      : "Sign in first to enable Firebase Storage uploads for 3D generation."}
+                  </p>
+                </div>
+                <Switch
+                  checked={draft.generate3d && canGenerate3d}
+                  onCheckedChange={(checked) =>
+                    setDraft((current) => (current ? { ...current, generate3d: checked } : current))
+                  }
+                  aria-label="Generate 3D model"
+                  disabled={!canGenerate3d}
+                />
+              </div>
+            </div>
+          ) : null}
+
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={closeDraft} disabled={isSaving}>
+              Cancel
+            </Button>
+            <Button type="button" className="gap-1.5" onClick={saveDraftToCloset} disabled={isSaving}>
+              {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
+              Save to Closet
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }

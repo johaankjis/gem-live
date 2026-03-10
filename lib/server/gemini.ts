@@ -1,5 +1,5 @@
 const GEMINI_API_BASE_URL = process.env.GEMINI_API_BASE_URL ?? "https://generativelanguage.googleapis.com"
-const DEFAULT_MODEL = process.env.GEMINI_MODEL ?? "gemini-2.0-flash"
+const DEFAULT_MODEL = process.env.GEMINI_MODEL ?? "gemini-2.5-flash"
 
 type InlineImagePart = {
   inlineData: {

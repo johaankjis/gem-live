@@ -28,7 +28,8 @@ function getInitials(displayName: string | null, email: string | null) {
 
 export function AppHeader() {
   const { setTheme } = useTheme()
-  const { weather, user, signOut, signInWithGoogle, authReady, isSyncing } = useClosetCopilot()
+  const { weather, user, signOut, signInWithGoogle, authReady, isSyncing, isFirebaseConfigured } =
+    useClosetCopilot()
   const [mounted, setMounted] = useState(false)
   const hasWeather = weather.condition !== "Unavailable"
 
@@ -101,43 +102,56 @@ export function AppHeader() {
                 <DropdownMenuItem onClick={() => setTheme("system")}>System</DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Profile menu">
-                  <Avatar className="size-7">
-                    <AvatarFallback className="bg-accent text-accent-foreground text-xs">
-                      {getInitials(user?.displayName ?? null, user?.email ?? null)}
-                    </AvatarFallback>
-                  </Avatar>
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-48">
-                <DropdownMenuItem disabled>
-                  {user?.email ?? (authReady ? "Not signed in" : "Checking session...")}
-                </DropdownMenuItem>
-                <DropdownMenuItem>Settings</DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {user ? (
+            {user ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Profile menu">
+                    <Avatar className="size-7">
+                      <AvatarFallback className="bg-accent text-accent-foreground text-xs">
+                        {getInitials(user?.displayName ?? null, user?.email ?? null)}
+                      </AvatarFallback>
+                    </Avatar>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem disabled>{user.email ?? "Signed in"}</DropdownMenuItem>
+                  <DropdownMenuItem>Settings</DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem disabled={isSyncing} onClick={handleSignOut}>
                     {isSyncing ? "Syncing..." : "Sign out"}
                   </DropdownMenuItem>
-                ) : (
-                  <DropdownMenuItem disabled={!authReady || isSyncing} onClick={handleSignIn}>
-                    Sign in with Google
-                  </DropdownMenuItem>
-                )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleSignIn}
+                  disabled={!authReady || isSyncing || !isFirebaseConfigured}
+                >
+                  Log in
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={handleSignIn}
+                  disabled={!authReady || isSyncing || !isFirebaseConfigured}
+                >
+                  Get started
+                </Button>
+              </>
+            )}
           </>
         ) : (
           <>
             <Button variant="ghost" size="icon-sm" aria-label="Toggle theme">
               <Sun className="size-4" />
             </Button>
-            <Button variant="ghost" size="icon-sm" className="rounded-full" aria-label="Profile menu">
-              <Avatar className="size-7">
-                <AvatarFallback className="bg-accent text-accent-foreground text-xs">G</AvatarFallback>
-              </Avatar>
+            <Button variant="outline" size="sm" disabled>
+              Log in
+            </Button>
+            <Button size="sm" disabled>
+              Get started
             </Button>
           </>
         )}
