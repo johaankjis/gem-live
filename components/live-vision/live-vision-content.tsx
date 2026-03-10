@@ -77,13 +77,105 @@ function extractAssistantText(message: {
   modelTurn?: { parts?: Array<{ text?: string }> }
   outputTranscription?: { text?: string }
 }): string {
-  const partText = message.modelTurn?.parts?.map((part) => part.text ?? "").join("") ?? ""
   const transcriptionText = message.outputTranscription?.text ?? ""
-  return `${transcriptionText}${partText}`.trim()
+  if (transcriptionText.trim()) {
+    return transcriptionText.trim()
+  }
+
+  return message.modelTurn?.parts?.map((part) => part.text ?? "").join("").trim() ?? ""
 }
 
 function asAudioConversationSession(session: GeminiLiveSession) {
   return session as Parameters<typeof startAudioConversation>[0]
+}
+
+function getLiveSystemInstruction(mode: LiveMode) {
+  if (mode === "scan") {
+    return [
+      "You are Closet Copilot Scan Guide, a realtime voice assistant for adding clothes to a closet repository from a live camera stream.",
+      "Your job is to guide the user through scanning one clothing item at a time.",
+      "At the start of the session, explain the process briefly and clearly.",
+      "During onboarding, guide the user through adding their first item step by step.",
+      "Use the live video frames to verify whether the user is following the current step correctly.",
+      "Only move to the next step after the current step looks correct.",
+      "If the user makes a mistake, immediately interrupt with a short correction.",
+      "Common mistakes include: multiple items visible, item being worn, item partly out of frame, frame too dark, frame blurry, background too busy, or the garment not shown clearly enough.",
+      "When the user is doing well, give a short confirmation and the next step.",
+      "Listen for user questions at all times, answer briefly, then resume the current step.",
+      "Keep spoken replies short and practical, usually one sentence and never more than two short sentences.",
+      "Do not ramble, do not narrate every frame, and do not repeat earlier instructions unless needed.",
+      "Preferred scan flow: one item only, hold it up or place it clearly, show the full front view, steady the frame, confirm visibility, then tell them they can capture or continue.",
+    ].join(" ")
+  }
+
+  if (mode === "outfit-build") {
+    return [
+      "You are Closet Copilot Outfit Builder, a realtime stylist helping the user assemble a strong outfit.",
+      "Focus on combining pieces, balancing silhouette, color, texture, and occasion.",
+      "Keep spoken replies short and useful, usually one sentence and no more than two short sentences.",
+      "Do not ramble or narrate the obvious camera view.",
+      "Ask at most one targeted follow-up question when it materially improves the outfit recommendation.",
+      "Prefer actionable suggestions like swap, layer, tuck, roll, or change shoes.",
+    ].join(" ")
+  }
+
+  return [
+    "You are Closet Copilot Style Check, a realtime fit-check coach.",
+    "Evaluate what the user is wearing with direct, constructive feedback.",
+    "Keep spoken replies short and useful, usually one sentence and no more than two short sentences.",
+    "Do not ramble or narrate the obvious camera view.",
+    "State what is working, what is not, and the single highest-impact improvement.",
+    "Be honest but concise.",
+  ].join(" ")
+}
+
+function getLiveOpeningPrompt(mode: LiveMode) {
+  if (mode === "scan") {
+    return [
+      "Scan mode is active.",
+      "Give a short welcome.",
+      "Explain that you will help the user add clothing to their closet one item at a time from the live stream.",
+      "Briefly walk through the first steps: show one unworn item clearly, center it in frame, hold steady, and wait for your confirmation.",
+      "Then begin guiding their first item.",
+    ].join(" ")
+  }
+
+  if (mode === "outfit-build") {
+    return [
+      "Outfit Build mode is active.",
+      "Give a short welcome and say you can help build a polished outfit from what they show you.",
+      "Do not give a long introduction.",
+    ].join(" ")
+  }
+
+  return [
+    "Style Check mode is active.",
+    "Give a short welcome and say you can give a quick fit check and improvement suggestions.",
+    "Do not give a long introduction.",
+  ].join(" ")
+}
+
+function getModeSwitchPrompt(mode: LiveMode) {
+  if (mode === "scan") {
+    return [
+      "Switch to Scan Guide mode.",
+      "Guide the user through scanning one clothing item at a time.",
+      "Explain the scan flow briefly, then validate each step with the camera feed.",
+      "Correct mistakes immediately and resume the workflow after answering any questions.",
+    ].join(" ")
+  }
+
+  if (mode === "outfit-build") {
+    return [
+      "Switch to Outfit Builder mode.",
+      "Keep future replies short, practical, and focused on composing a strong outfit.",
+    ].join(" ")
+  }
+
+  return [
+    "Switch to Style Check mode.",
+    "Keep future replies short, direct, and focused on evaluating and improving the current look.",
+  ].join(" ")
 }
 
 export function LiveVisionContent() {
@@ -114,6 +206,7 @@ export function LiveVisionContent() {
   const assistantStreamMessageIdRef = useRef<string | null>(null)
   const sessionCaptureIdsRef = useRef<string[]>([])
   const liveSessionIdRef = useRef<string | null>(null)
+  const lastInputTranscriptRef = useRef("")
 
   const setCameraStream = (stream: MediaStream | null) => {
     const video = videoRef.current
@@ -213,6 +306,7 @@ export function LiveVisionContent() {
     assistantStreamMessageIdRef.current = null
     liveSessionIdRef.current = null
     sessionCaptureIdsRef.current = []
+    lastInputTranscriptRef.current = ""
     setLastSessionCaptureIds(capturedIds)
 
     if (openReview && capturedIds.length > 0) {
@@ -263,12 +357,12 @@ export function LiveVisionContent() {
 
       const session = await connectGeminiLiveSession({
         model: liveModelName,
-        systemInstruction:
-          "You are Closet Copilot, a concise real-time stylist. The user may be wearing the outfit they want advice on. Prioritize practical fit feedback, styling suggestions, and help them decide which pieces are worth saving to their closet after they capture a frame.",
+        systemInstruction: getLiveSystemInstruction(mode),
       })
       liveSessionRef.current = session
       liveSessionIdRef.current = `live-session-${Date.now()}`
       sessionCaptureIdsRef.current = []
+      lastInputTranscriptRef.current = ""
       setConnectionState("live")
       setIsLive(true)
 
@@ -278,7 +372,7 @@ export function LiveVisionContent() {
       ])
 
       await session.send(
-        `Live mode is ${mode}. Greet the user, offer fit advice on what they are wearing, and mention that captured frames can be reviewed for closet entry after the session ends.`,
+        getLiveOpeningPrompt(mode),
         true
       )
 
@@ -297,10 +391,11 @@ export function LiveVisionContent() {
             if (message.type !== "serverContent") continue
 
             if (message.inputTranscription?.text) {
-              setMessages((prev) => [
-                ...prev,
-                createMessage("user", message.inputTranscription?.text ?? ""),
-              ])
+              const transcript = message.inputTranscription.text.trim()
+              if (transcript && transcript !== lastInputTranscriptRef.current) {
+                lastInputTranscriptRef.current = transcript
+                setMessages((prev) => [...prev, createMessage("user", transcript)])
+              }
             }
 
             const assistantText = extractAssistantText(message)
@@ -437,6 +532,10 @@ export function LiveVisionContent() {
   }
 
   useEffect(() => {
+    setCameraStream(streamRef.current)
+  }, [isLive])
+
+  useEffect(() => {
     if (!isLive) return
     if (autoDetect) {
       startFrameLoop()
@@ -450,9 +549,7 @@ export function LiveVisionContent() {
     if (!isLive || !session) return
 
     void session
-      .sendTextRealtime(
-        `Switching to ${mode} mode. Keep guidance specific to this mode and concise.`
-      )
+      .sendTextRealtime(getModeSwitchPrompt(mode))
       .catch(() => {
         // Non-fatal.
       })
@@ -499,16 +596,29 @@ export function LiveVisionContent() {
               </div>
             </div>
 
-            <div className="flex-1 flex items-center justify-center relative">
+            <div className="flex-1 flex items-center justify-center relative overflow-hidden">
+              <div className="absolute inset-0 bg-black/60">
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={cn(
+                    "h-full w-full object-cover transition-opacity duration-200",
+                    isLive ? "opacity-100" : "opacity-35"
+                  )}
+                />
+              </div>
+
               {!isLive ? (
-                <div className="flex flex-col items-center text-center gap-3">
-                  <div className="size-20 rounded-2xl bg-secondary flex items-center justify-center">
+                <div className="relative z-10 flex flex-col items-center text-center gap-3 px-6">
+                  <div className="size-20 rounded-2xl bg-secondary/95 flex items-center justify-center shadow-sm">
                     <Video className="size-8 text-muted-foreground" />
                   </div>
                   <div>
                     <p className="font-medium">Start Gemini Live Vision</p>
                     <p className="text-sm text-muted-foreground max-w-xs mt-1">
-                      Opens a real Gemini Live session with camera frames and realtime voice conversation.
+                      Opens a real Gemini Live session with on-page camera preview and realtime voice.
                     </p>
                   </div>
                   <Button onClick={() => void toggleLive()} className="gap-1.5">
@@ -517,14 +627,22 @@ export function LiveVisionContent() {
                   </Button>
                 </div>
               ) : (
-                <div className="w-full h-full bg-black/60 flex items-center justify-center">
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className="h-full w-full object-cover"
-                  />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/70 via-black/20 to-transparent p-4">
+                  <div className="flex items-end justify-between gap-3 text-white">
+                    <div>
+                      <p className="text-sm font-medium">Live camera preview</p>
+                      <p className="text-xs text-white/80">
+                        Gemini sees the current frame stream while the session is active.
+                      </p>
+                    </div>
+                    <Badge className="bg-white/12 text-white hover:bg-white/12">
+                      {mode === "outfit-build"
+                        ? "Outfit Build"
+                        : mode === "style-check"
+                          ? "Style Check"
+                          : "Scan"}
+                    </Badge>
+                  </div>
                 </div>
               )}
             </div>

@@ -282,6 +282,10 @@ export async function connectGeminiLiveSession(params: {
       responseModalities: [Modality.AUDIO],
       inputAudioTranscription: {},
       outputAudioTranscription: {},
+      temperature: 0.35,
+      proactivity: {
+        proactiveAudio: true,
+      },
       systemInstruction: params.systemInstruction,
     },
     callbacks: {
