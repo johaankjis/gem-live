@@ -21,6 +21,7 @@ import {
 import {
   getAI,
   getLiveGenerativeModel,
+  GoogleAIBackend,
   ResponseModality,
   startAudioConversation,
   type AudioConversationController,
@@ -51,7 +52,20 @@ type ChatMessage = {
   content: string
 }
 
-const liveModelName = process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL ?? "gemini-2.0-flash-live-001"
+const liveModelName =
+  process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL ?? "gemini-2.5-flash-native-audio-preview-12-2025"
+
+function getLiveStartupErrorMessage(error: unknown) {
+  if (!(error instanceof Error)) {
+    return "Failed to initialize live video session."
+  }
+
+  if (error.message.includes("setupComplete")) {
+    return `Gemini Live rejected the session setup. Check NEXT_PUBLIC_GEMINI_LIVE_MODEL and use a current native-audio model like ${liveModelName}.`
+  }
+
+  return error.message
+}
 
 function createMessage(role: ChatMessage["role"], content: string): ChatMessage {
   return {
@@ -253,11 +267,11 @@ export function LiveVisionContent() {
       streamRef.current = stream
       setCameraStream(stream)
 
-      const ai = getAI(firebaseApp)
+      const ai = getAI(firebaseApp, { backend: new GoogleAIBackend() })
       const liveModel = getLiveGenerativeModel(ai, {
         model: liveModelName,
         generationConfig: {
-          responseModalities: [ResponseModality.TEXT, ResponseModality.AUDIO],
+          responseModalities: [ResponseModality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         },
@@ -333,7 +347,7 @@ export function LiveVisionContent() {
       await stopLive()
       toast({
         title: "Unable to start live",
-        description: error instanceof Error ? error.message : "Failed to initialize live video session.",
+        description: getLiveStartupErrorMessage(error),
       })
     }
   }
