@@ -1,8 +1,9 @@
 "use client"
 
-import { useMemo, useRef, useState, type ChangeEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
+import { useSearchParams } from "next/navigation"
 import { getDownloadURL, ref, uploadString } from "firebase/storage"
-import { Camera, Check, ChevronsUpDown, Loader2, Plus, Upload } from "lucide-react"
+import { Camera, Check, ChevronsUpDown, Images, Loader2, Plus, Trash2, Upload } from "lucide-react"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -32,6 +33,7 @@ import {
   DEFAULT_CLOTHING_CATEGORIES,
   type ClothingItem,
   type ClothingModel3d,
+  type LiveCapture,
 } from "@/lib/data"
 import { toast } from "@/hooks/use-toast"
 
@@ -49,6 +51,8 @@ type PendingItemDraft = {
   name: string
   category: string
   generate3d: boolean
+  source: "upload" | "live-capture"
+  liveCaptureId?: string
 }
 
 function normalizeCategoryInput(value: string) {
@@ -98,10 +102,44 @@ async function uploadSourceImage(itemId: string, imageDataUrl: string) {
   return getDownloadURL(imageRef)
 }
 
+function createDraftFromUpload(imageDataUrl: string, canGenerate3d: boolean): PendingItemDraft {
+  return {
+    imageDataUrl,
+    name: "",
+    category: "",
+    generate3d: canGenerate3d,
+    source: "upload",
+  }
+}
+
+function createDraftFromLiveCapture(capture: LiveCapture, canGenerate3d: boolean): PendingItemDraft {
+  return {
+    imageDataUrl: capture.imageDataUrl,
+    name: "",
+    category: "",
+    generate3d: canGenerate3d,
+    source: "live-capture",
+    liveCaptureId: capture.id,
+  }
+}
+
 export function ScanContent() {
-  const { items, addItems, updateItem, user, signInWithGoogle, authReady, isSyncing, isFirebaseConfigured } =
-    useClosetCopilot()
+  const searchParams = useSearchParams()
+  const {
+    items,
+    liveCaptures,
+    addItems,
+    updateItem,
+    removeLiveCapture,
+    clearLiveCaptures,
+    user,
+    signInWithGoogle,
+    authReady,
+    isSyncing,
+    isFirebaseConfigured,
+  } = useClosetCopilot()
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const autoOpenedLiveCaptureRef = useRef(false)
   const [isPreparing, setIsPreparing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [draft, setDraft] = useState<PendingItemDraft | null>(null)
@@ -131,6 +169,23 @@ export function ScanContent() {
   const exactCategoryMatch = categoryOptions.find(
     (category) => category.toLowerCase() === normalizedCategoryQuery.toLowerCase()
   )
+
+  const openLiveCaptureDraft = (capture: LiveCapture) => {
+    setDraft(createDraftFromLiveCapture(capture, canGenerate3d))
+    setCategoryPickerOpen(false)
+    setCategoryQuery("")
+  }
+
+  useEffect(() => {
+    const source = searchParams.get("source")
+    if (source !== "live") return
+    if (autoOpenedLiveCaptureRef.current) return
+    if (draft || isPreparing) return
+    if (liveCaptures.length === 0) return
+
+    autoOpenedLiveCaptureRef.current = true
+    openLiveCaptureDraft(liveCaptures[0])
+  }, [draft, isPreparing, liveCaptures, searchParams, canGenerate3d])
 
   const syncModelTask = async (itemId: string, taskId: string) => {
     for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -257,12 +312,7 @@ export function ScanContent() {
     try {
       setIsPreparing(true)
       const imageDataUrl = await fileToDataUrl(file)
-      setDraft({
-        imageDataUrl,
-        name: "",
-        category: "",
-        generate3d: canGenerate3d,
-      })
+      setDraft(createDraftFromUpload(imageDataUrl, canGenerate3d))
       setCategoryPickerOpen(false)
       setCategoryQuery("")
     } catch (error) {
@@ -297,6 +347,15 @@ export function ScanContent() {
     }
   }
 
+  const dismissLiveCapture = (captureId: string) => {
+    if (draft?.liveCaptureId === captureId && isSaving) return
+
+    removeLiveCapture(captureId)
+    if (draft?.liveCaptureId === captureId) {
+      closeDraft()
+    }
+  }
+
   const saveDraftToCloset = async () => {
     if (!draft) return
 
@@ -325,7 +384,7 @@ export function ScanContent() {
         material: "Unknown",
         warmth: 5,
         formality: 5,
-        tags: ["uploaded"],
+        tags: [draft.source === "live-capture" ? "live-capture" : "uploaded"],
         wearCount: 0,
         lastWorn: timestamp.slice(0, 10),
         image: draft.imageDataUrl,
@@ -348,6 +407,9 @@ export function ScanContent() {
       }
 
       addItems([item])
+      if (draft.liveCaptureId) {
+        removeLiveCapture(draft.liveCaptureId)
+      }
       setDraft(null)
 
       toast({
@@ -377,6 +439,60 @@ export function ScanContent() {
             Upload a clothing photo, then enter the item name and category yourself.
           </p>
         </div>
+
+        {liveCaptures.length > 0 ? (
+          <Card>
+            <CardContent className="space-y-5 py-5">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <Images className="size-4 text-accent" />
+                    <p className="font-medium">Live captures waiting for review</p>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    These frames were saved during Gemini Live. Add names and categories when you are ready.
+                  </p>
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="gap-1.5"
+                  onClick={() => clearLiveCaptures()}
+                  disabled={isSaving}
+                >
+                  <Trash2 className="size-4" />
+                  Clear queue
+                </Button>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {liveCaptures.map((capture) => (
+                  <div key={capture.id} className="overflow-hidden rounded-xl border bg-card">
+                    <img
+                      src={capture.imageDataUrl}
+                      alt="Live capture awaiting metadata"
+                      className="aspect-[4/5] w-full object-cover"
+                    />
+                    <div className="flex items-center justify-between gap-2 p-3">
+                      <p className="text-xs text-muted-foreground">
+                        {new Date(capture.createdAt).toLocaleString()}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <Button type="button" size="sm" variant="outline" onClick={() => dismissLiveCapture(capture.id)}>
+                          Dismiss
+                        </Button>
+                        <Button type="button" size="sm" onClick={() => openLiveCaptureDraft(capture)}>
+                          Review
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </CardContent>
+          </Card>
+        ) : null}
 
         {!user && (
           <Card>
@@ -437,7 +553,9 @@ export function ScanContent() {
           <DialogHeader>
             <DialogTitle>Add item to closet</DialogTitle>
             <DialogDescription>
-              Review the photo, type the item name, and choose the category you want to save.
+              {draft?.source === "live-capture"
+                ? "This frame came from Gemini Live. Add the item details when you are ready to save it."
+                : "Review the photo, type the item name, and choose the category you want to save."}
             </DialogDescription>
           </DialogHeader>
 

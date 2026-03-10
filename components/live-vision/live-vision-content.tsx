@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import {
   Video,
   VideoOff,
@@ -14,11 +15,29 @@ import {
   CheckCircle,
   Sparkles,
   Hand,
+  Images,
+  PlusSquare,
 } from "lucide-react"
-import { getAI, getLiveGenerativeModel, ResponseModality, startAudioConversation, type AudioConversationController, type LiveSession } from "firebase/ai"
+import {
+  getAI,
+  getLiveGenerativeModel,
+  ResponseModality,
+  startAudioConversation,
+  type AudioConversationController,
+  type LiveSession,
+} from "firebase/ai"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { cn } from "@/lib/utils"
 import { toast } from "@/hooks/use-toast"
@@ -52,12 +71,16 @@ function extractAssistantText(message: {
 }
 
 export function LiveVisionContent() {
+  const router = useRouter()
+  const { addLiveCapture, liveCaptures } = useClosetCopilot()
   const [isLive, setIsLive] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
+  const [isCapturing, setIsCapturing] = useState(false)
   const [autoDetect, setAutoDetect] = useState(true)
   const [mode, setMode] = useState<LiveMode>("scan")
-  const [connectionState, setConnectionState] =
-    useState<ConnectionState>("disconnected")
+  const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected")
+  const [lastSessionCaptureIds, setLastSessionCaptureIds] = useState<string[]>([])
+  const [reviewDialogOpen, setReviewDialogOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([
     createMessage(
       "system",
@@ -73,6 +96,8 @@ export function LiveVisionContent() {
   const audioControllerRef = useRef<AudioConversationController | null>(null)
   const closedRef = useRef(false)
   const assistantStreamMessageIdRef = useRef<string | null>(null)
+  const sessionCaptureIdsRef = useRef<string[]>([])
+  const liveSessionIdRef = useRef<string | null>(null)
 
   const setCameraStream = (stream: MediaStream | null) => {
     const video = videoRef.current
@@ -87,10 +112,9 @@ export function LiveVisionContent() {
     }
   }
 
-  const sendCurrentFrame = async () => {
-    const session = liveSessionRef.current
+  const getCurrentFrameDataUrl = () => {
     const video = videoRef.current
-    if (!session || !video || video.readyState < 2) return
+    if (!video || video.readyState < 2) return null
 
     const canvas = canvasRef.current ?? document.createElement("canvas")
     canvasRef.current = canvas
@@ -101,12 +125,20 @@ export function LiveVisionContent() {
     canvas.height = height
 
     const context = canvas.getContext("2d")
-    if (!context) return
+    if (!context) return null
 
     context.drawImage(video, 0, 0, width, height)
-    const dataUrl = canvas.toDataURL("image/jpeg", 0.75)
-    const encoded = dataUrl.split(",")[1]
+    return canvas.toDataURL("image/jpeg", 0.75)
+  }
 
+  const sendCurrentFrame = async (dataUrl?: string) => {
+    const session = liveSessionRef.current
+    if (!session) return
+
+    const resolvedDataUrl = dataUrl ?? getCurrentFrameDataUrl()
+    if (!resolvedDataUrl) return
+
+    const encoded = resolvedDataUrl.split(",")[1]
     if (!encoded) return
 
     await session.sendVideoRealtime({
@@ -152,7 +184,9 @@ export function LiveVisionContent() {
     }
   }
 
-  const stopLive = async () => {
+  const stopLive = async ({ openReview = false }: { openReview?: boolean } = {}) => {
+    const capturedIds = [...sessionCaptureIdsRef.current]
+
     closedRef.current = true
     setConnectionState("disconnected")
     setIsLive(false)
@@ -161,6 +195,13 @@ export function LiveVisionContent() {
     await closeLiveSession()
     stopMediaTracks()
     assistantStreamMessageIdRef.current = null
+    liveSessionIdRef.current = null
+    sessionCaptureIdsRef.current = []
+    setLastSessionCaptureIds(capturedIds)
+
+    if (openReview && capturedIds.length > 0) {
+      setReviewDialogOpen(true)
+    }
   }
 
   const handleAssistantChunk = (text: string, turnComplete?: boolean) => {
@@ -202,6 +243,8 @@ export function LiveVisionContent() {
     try {
       closedRef.current = false
       setConnectionState("connecting")
+      setReviewDialogOpen(false)
+      setLastSessionCaptureIds([])
 
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: "environment" },
@@ -219,11 +262,13 @@ export function LiveVisionContent() {
           outputAudioTranscription: {},
         },
         systemInstruction:
-          "You are Closet Copilot, a concise real-time stylist. Prioritize practical outfit guidance based on camera view.",
+          "You are Closet Copilot, a concise real-time stylist. The user may be wearing the outfit they want advice on. Prioritize practical fit feedback, styling suggestions, and help them decide which pieces are worth saving to their closet after they capture a frame.",
       })
 
       const session = await liveModel.connect()
       liveSessionRef.current = session
+      liveSessionIdRef.current = `live-session-${Date.now()}`
+      sessionCaptureIdsRef.current = []
       setConnectionState("live")
       setIsLive(true)
 
@@ -233,7 +278,7 @@ export function LiveVisionContent() {
       ])
 
       await session.send(
-        `Live mode is ${mode}. Greet the user and ask what they want to style today.`,
+        `Live mode is ${mode}. Greet the user, offer fit advice on what they are wearing, and mention that captured frames can be reviewed for closet entry after the session ends.`,
         true
       )
 
@@ -269,7 +314,16 @@ export function LiveVisionContent() {
               title: "Live session interrupted",
               description: error instanceof Error ? error.message : "Connection closed unexpectedly.",
             })
+
+            const captureCount = sessionCaptureIdsRef.current.length
             await stopLive()
+
+            if (captureCount > 0) {
+              toast({
+                title: "Captured frames preserved",
+                description: "Review them later in Scan & Add.",
+              })
+            }
           }
         }
       })()
@@ -286,7 +340,7 @@ export function LiveVisionContent() {
 
   const toggleLive = async () => {
     if (isLive) {
-      await stopLive()
+      await stopLive({ openReview: true })
     } else {
       await startLive()
     }
@@ -318,7 +372,12 @@ export function LiveVisionContent() {
 
   const takeSnapshot = async () => {
     try {
-      await sendCurrentFrame()
+      const dataUrl = getCurrentFrameDataUrl()
+      if (!dataUrl) {
+        throw new Error("Camera frame is not ready yet.")
+      }
+
+      await sendCurrentFrame(dataUrl)
       const session = liveSessionRef.current
       if (session) {
         await session.sendTextRealtime("Analyze this snapshot and suggest best matching outfit pieces.")
@@ -332,6 +391,48 @@ export function LiveVisionContent() {
         title: "Snapshot failed",
         description: error instanceof Error ? error.message : "Could not capture frame.",
       })
+    }
+  }
+
+  const captureForCloset = async () => {
+    if (!isLive) return
+
+    try {
+      setIsCapturing(true)
+
+      const imageDataUrl = getCurrentFrameDataUrl()
+      if (!imageDataUrl) {
+        throw new Error("Camera frame is not ready yet.")
+      }
+
+      const captureId = `live-capture-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      addLiveCapture({
+        id: captureId,
+        createdAt: new Date().toISOString(),
+        imageDataUrl,
+        source: "live-vision",
+        sessionId: liveSessionIdRef.current ?? undefined,
+      })
+      sessionCaptureIdsRef.current = [captureId, ...sessionCaptureIdsRef.current]
+
+      const session = liveSessionRef.current
+      if (session) {
+        await session.sendTextRealtime(
+          "The user captured this frame to review later for closet entry. Continue the conversation without asking them to name or categorize the item yet."
+        )
+      }
+
+      toast({
+        title: "Capture saved",
+        description: "This frame is queued for metadata review after the live session ends.",
+      })
+    } catch (error) {
+      toast({
+        title: "Capture failed",
+        description: error instanceof Error ? error.message : "Could not save the current frame.",
+      })
+    } finally {
+      setIsCapturing(false)
     }
   }
 
@@ -363,250 +464,373 @@ export function LiveVisionContent() {
     }
   }, [])
 
+  const lastSessionCaptures = useMemo(() => {
+    if (lastSessionCaptureIds.length === 0) return []
+    const captureIds = new Set(lastSessionCaptureIds)
+    return liveCaptures.filter((capture) => captureIds.has(capture.id))
+  }, [lastSessionCaptureIds, liveCaptures])
+
   return (
-    <div className="flex flex-col h-[calc(100vh-3.5rem)]">
-      <div className="flex flex-1 min-h-0">
-        <div className="flex-1 flex flex-col bg-foreground/[0.03] relative">
-          <div className="absolute top-3 left-3 right-3 z-10 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <ConnectionPill state={connectionState} />
+    <>
+      <div className="flex flex-col h-[calc(100vh-3.5rem)]">
+        <div className="flex flex-1 min-h-0">
+          <div className="flex-1 flex flex-col bg-foreground/[0.03] relative">
+            <div className="absolute top-3 left-3 right-3 z-10 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ConnectionPill state={connectionState} />
+              </div>
+              <div className="flex items-center gap-1">
+                <Button
+                  size="icon-sm"
+                  variant="secondary"
+                  className="size-7 rounded-full bg-background/80 backdrop-blur-sm"
+                  aria-label="Switch camera"
+                >
+                  <SwitchCamera className="size-3.5" />
+                </Button>
+                <Button
+                  size="icon-sm"
+                  variant="secondary"
+                  className="size-7 rounded-full bg-background/80 backdrop-blur-sm"
+                  aria-label="Toggle flashlight"
+                >
+                  <Flashlight className="size-3.5" />
+                </Button>
+              </div>
             </div>
-            <div className="flex items-center gap-1">
-              <Button
-                size="icon-sm"
-                variant="secondary"
-                className="size-7 rounded-full bg-background/80 backdrop-blur-sm"
-                aria-label="Switch camera"
-              >
-                <SwitchCamera className="size-3.5" />
-              </Button>
-              <Button
-                size="icon-sm"
-                variant="secondary"
-                className="size-7 rounded-full bg-background/80 backdrop-blur-sm"
-                aria-label="Toggle flashlight"
-              >
-                <Flashlight className="size-3.5" />
-              </Button>
+
+            <div className="flex-1 flex items-center justify-center relative">
+              {!isLive ? (
+                <div className="flex flex-col items-center text-center gap-3">
+                  <div className="size-20 rounded-2xl bg-secondary flex items-center justify-center">
+                    <Video className="size-8 text-muted-foreground" />
+                  </div>
+                  <div>
+                    <p className="font-medium">Start Gemini Live Vision</p>
+                    <p className="text-sm text-muted-foreground max-w-xs mt-1">
+                      Opens a real Gemini Live session with camera frames and realtime voice conversation.
+                    </p>
+                  </div>
+                  <Button onClick={() => void toggleLive()} className="gap-1.5">
+                    <Video className="size-4" />
+                    Start Session
+                  </Button>
+                </div>
+              ) : (
+                <div className="w-full h-full bg-black/60 flex items-center justify-center">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="flex-1 flex items-center justify-center relative">
-            {!isLive ? (
-              <div className="flex flex-col items-center text-center gap-3">
-                <div className="size-20 rounded-2xl bg-secondary flex items-center justify-center">
-                  <Video className="size-8 text-muted-foreground" />
-                </div>
-                <div>
-                  <p className="font-medium">Start Gemini Live Vision</p>
-                  <p className="text-sm text-muted-foreground max-w-xs mt-1">
-                    Opens a real Gemini Live session with camera frames and realtime voice conversation.
-                  </p>
-                </div>
-                <Button onClick={toggleLive} className="gap-1.5">
-                  <Video className="size-4" />
-                  Start Session
-                </Button>
+          <div className="hidden md:flex w-80 lg:w-96 flex-col border-l bg-card">
+            <div className="flex items-center justify-between p-3 border-b">
+              <div className="flex items-center gap-2">
+                <Sparkles className="size-4 text-accent" />
+                <h3 className="text-sm font-semibold">Live Copilot</h3>
               </div>
-            ) : (
-              <div className="w-full h-full bg-black/60 flex items-center justify-center">
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  className="h-full w-full object-cover"
-                />
+              <Badge
+                variant="secondary"
+                className={cn(
+                  "text-[10px]",
+                  isLive && "bg-accent/15 text-accent"
+                )}
+              >
+                {isLive ? "Active" : "Inactive"}
+              </Badge>
+            </div>
+
+            <ScrollArea className="flex-1 h-0">
+              <div className="p-3 space-y-4">
+                <div className="space-y-2">
+                  {messages.length > 0 ? (
+                    messages.map((msg) => (
+                      <div
+                        key={msg.id}
+                        className={cn(
+                          "flex flex-col gap-0.5 max-w-[92%]",
+                          msg.role === "user" && "self-end items-end",
+                          msg.role === "assistant" && "self-start items-start",
+                          msg.role === "system" && "self-center items-center"
+                        )}
+                      >
+                        <div
+                          className={cn(
+                            "rounded-2xl px-3 py-2 text-sm leading-relaxed",
+                            msg.role === "user" && "bg-primary text-primary-foreground",
+                            msg.role === "assistant" && "bg-secondary text-secondary-foreground",
+                            msg.role === "system" && "bg-muted text-muted-foreground text-xs"
+                          )}
+                        >
+                          {msg.content}
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="flex flex-col items-center py-8 text-center">
+                      <p className="text-sm text-muted-foreground">
+                        Start a live session to stream messages from Gemini.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {isLive && (
+                  <Card className="py-2">
+                    <CardContent className="text-xs text-muted-foreground space-y-1">
+                      <p>Model: {liveModelName}</p>
+                      <p>Mode: {mode}</p>
+                      <p>Frame stream: {autoDetect ? "1 FPS" : "Paused"}</p>
+                      <p>Voice: {isMuted ? "Muted" : "Live mic + speaker"}</p>
+                      <p>Queued captures: {liveCaptures.length}</p>
+                    </CardContent>
+                  </Card>
+                )}
+
+                {liveCaptures.length > 0 ? (
+                  <Card className="py-2">
+                    <CardContent className="space-y-3 text-xs">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="font-medium text-foreground">Closet capture queue</p>
+                          <p className="text-muted-foreground">
+                            {liveCaptures.length} frame{liveCaptures.length === 1 ? "" : "s"} waiting for metadata.
+                          </p>
+                        </div>
+                        <Badge variant="secondary">{liveCaptures.length}</Badge>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        {liveCaptures.slice(0, 3).map((capture) => (
+                          <div key={capture.id} className="overflow-hidden rounded-lg border bg-secondary/40">
+                            <img
+                              src={capture.imageDataUrl}
+                              alt="Saved live capture"
+                              className="aspect-[3/4] w-full object-cover"
+                            />
+                          </div>
+                        ))}
+                      </div>
+
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="w-full gap-1.5 text-xs"
+                        onClick={() => router.push("/scan?source=live")}
+                      >
+                        <Images className="size-3.5" />
+                        Review in Scan & Add
+                      </Button>
+                    </CardContent>
+                  </Card>
+                ) : null}
               </div>
-            )}
+            </ScrollArea>
+
+            <div className="p-3 border-t flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                className="flex-1 gap-1.5 text-xs"
+                aria-label="Hold to talk"
+                disabled
+              >
+                <Hand className="size-3.5" />
+                Voice is realtime
+              </Button>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label="Snapshot"
+                onClick={takeSnapshot}
+                disabled={!isLive}
+              >
+                <Camera className="size-4" />
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                className="gap-1.5 text-xs"
+                onClick={captureForCloset}
+                disabled={!isLive || isCapturing}
+              >
+                <PlusSquare className="size-3.5" />
+                {isCapturing ? "Saving..." : "Capture Item"}
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                className="text-xs gap-1.5"
+                disabled={!isLive}
+                onClick={() => void stopLive({ openReview: true })}
+                aria-label="Interrupt"
+              >
+                Interrupt
+              </Button>
+            </div>
           </div>
         </div>
 
-        <div className="hidden md:flex w-80 lg:w-96 flex-col border-l bg-card">
-          <div className="flex items-center justify-between p-3 border-b">
-            <div className="flex items-center gap-2">
-              <Sparkles className="size-4 text-accent" />
-              <h3 className="text-sm font-semibold">Live Copilot</h3>
-            </div>
-            <Badge
-              variant="secondary"
-              className={cn(
-                "text-[10px]",
-                isLive && "bg-accent/15 text-accent"
-              )}
-            >
-              {isLive ? "Active" : "Inactive"}
-            </Badge>
-          </div>
-
-          <ScrollArea className="flex-1 h-0">
-            <div className="p-3 space-y-4">
-              <div className="space-y-2">
-                {messages.length > 0 ? (
-                  messages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className={cn(
-                        "flex flex-col gap-0.5 max-w-[92%]",
-                        msg.role === "user" && "self-end items-end",
-                        msg.role === "assistant" && "self-start items-start",
-                        msg.role === "system" && "self-center items-center"
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "rounded-2xl px-3 py-2 text-sm leading-relaxed",
-                          msg.role === "user" && "bg-primary text-primary-foreground",
-                          msg.role === "assistant" && "bg-secondary text-secondary-foreground",
-                          msg.role === "system" && "bg-muted text-muted-foreground text-xs"
-                        )}
-                      >
-                        {msg.content}
-                      </div>
-                    </div>
-                  ))
-                ) : (
-                  <div className="flex flex-col items-center py-8 text-center">
-                    <p className="text-sm text-muted-foreground">
-                      Start a live session to stream messages from Gemini.
-                    </p>
-                  </div>
-                )}
-              </div>
-
-              {isLive && (
-                <Card className="py-2">
-                  <CardContent className="text-xs text-muted-foreground space-y-1">
-                    <p>Model: {liveModelName}</p>
-                    <p>Mode: {mode}</p>
-                    <p>Frame stream: {autoDetect ? "1 FPS" : "Paused"}</p>
-                    <p>Voice: {isMuted ? "Muted" : "Live mic + speaker"}</p>
-                  </CardContent>
-                </Card>
-              )}
-            </div>
-          </ScrollArea>
-
-          <div className="p-3 border-t flex items-center gap-2">
+        <div className="border-t bg-background px-4 py-2.5 flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-1.5">
             <Button
               size="sm"
-              variant="outline"
-              className="flex-1 gap-1.5 text-xs"
-              aria-label="Hold to talk"
-              disabled
+              variant={isLive ? "destructive" : "default"}
+              onClick={() => void toggleLive()}
+              className="gap-1.5 text-xs"
             >
-              <Hand className="size-3.5" />
-              Voice is realtime
+              {isLive ? (
+                <VideoOff className="size-3.5" />
+              ) : (
+                <Video className="size-3.5" />
+              )}
+              {isLive ? "Stop" : "Start"} Live
             </Button>
             <Button
               size="icon-sm"
               variant="outline"
+              disabled={!isLive}
               aria-label="Snapshot"
               onClick={takeSnapshot}
-              disabled={!isLive}
             >
               <Camera className="size-4" />
             </Button>
             <Button
               size="sm"
-              variant="destructive"
-              className="text-xs gap-1.5"
-              disabled={!isLive}
-              onClick={stopLive}
-              aria-label="Interrupt"
+              variant="outline"
+              disabled={!isLive || isCapturing}
+              className="gap-1.5 text-xs"
+              onClick={captureForCloset}
             >
-              Interrupt
+              <PlusSquare className="size-3.5" />
+              {isCapturing ? "Saving..." : "Capture Item"}
             </Button>
+            <Button
+              size="icon-sm"
+              variant={isMuted ? "destructive" : "outline"}
+              onClick={toggleMute}
+              aria-label={isMuted ? "Unmute" : "Mute"}
+              disabled={!isLive}
+            >
+              {isMuted ? (
+                <MicOff className="size-4" />
+              ) : (
+                <Mic className="size-4" />
+              )}
+            </Button>
+          </div>
+
+          <div className="h-5 w-px bg-border" />
+
+          <button
+            onClick={() => setAutoDetect(!autoDetect)}
+            className={cn(
+              "text-xs px-2.5 py-1.5 rounded-full border transition-colors font-medium",
+              autoDetect
+                ? "bg-accent/15 text-accent border-accent/30"
+                : "bg-secondary text-muted-foreground"
+            )}
+          >
+            Auto-detect: {autoDetect ? "On" : "Off"}
+          </button>
+
+          <div className="h-5 w-px bg-border" />
+
+          <div className="flex items-center gap-1">
+            {[
+              { value: "scan" as const, label: "Scan", icon: ScanLine },
+              {
+                value: "outfit-build" as const,
+                label: "Outfit Build",
+                icon: Shirt,
+              },
+              {
+                value: "style-check" as const,
+                label: "Style Check",
+                icon: CheckCircle,
+              },
+            ].map((m) => (
+              <button
+                key={m.value}
+                onClick={() => setMode(m.value)}
+                className={cn(
+                  "flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-full border transition-colors",
+                  mode === m.value
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "bg-background text-muted-foreground hover:border-foreground/20"
+                )}
+              >
+                <m.icon className="size-3" />
+                {m.label}
+              </button>
+            ))}
           </div>
         </div>
       </div>
 
-      <div className="border-t bg-background px-4 py-2.5 flex items-center gap-3 flex-wrap">
-        <div className="flex items-center gap-1.5">
-          <Button
-            size="sm"
-            variant={isLive ? "destructive" : "default"}
-            onClick={toggleLive}
-            className="gap-1.5 text-xs"
-          >
-            {isLive ? (
-              <VideoOff className="size-3.5" />
+      <Dialog open={reviewDialogOpen} onOpenChange={setReviewDialogOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Review live captures</DialogTitle>
+            <DialogDescription>
+              {lastSessionCaptures.length} capture{lastSessionCaptures.length === 1 ? "" : "s"} from your last Gemini
+              Live session are queued. Add item names and categories when you are ready.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {lastSessionCaptures.length > 0 ? (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {lastSessionCaptures.slice(0, 6).map((capture) => (
+                  <div key={capture.id} className="overflow-hidden rounded-xl border bg-secondary/40">
+                    <img
+                      src={capture.imageDataUrl}
+                      alt="Captured outfit frame"
+                      className="aspect-[3/4] w-full object-cover"
+                    />
+                  </div>
+                ))}
+              </div>
             ) : (
-              <Video className="size-3.5" />
+              <div className="rounded-xl border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+                Your captures stay queued locally until you review them.
+              </div>
             )}
-            {isLive ? "Stop" : "Start"} Live
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="outline"
-            disabled={!isLive}
-            aria-label="Snapshot"
-            onClick={takeSnapshot}
-          >
-            <Camera className="size-4" />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant={isMuted ? "destructive" : "outline"}
-            onClick={toggleMute}
-            aria-label={isMuted ? "Unmute" : "Mute"}
-            disabled={!isLive}
-          >
-            {isMuted ? (
-              <MicOff className="size-4" />
-            ) : (
-              <Mic className="size-4" />
-            )}
-          </Button>
-        </div>
 
-        <div className="h-5 w-px bg-border" />
+            <Card className="py-2">
+              <CardContent className="space-y-1 text-sm text-muted-foreground">
+                <p>Use Scan & Add to finish metadata entry later.</p>
+                <p>The images stay in a temporary queue until you save or dismiss them.</p>
+              </CardContent>
+            </Card>
+          </div>
 
-        <button
-          onClick={() => setAutoDetect(!autoDetect)}
-          className={cn(
-            "text-xs px-2.5 py-1.5 rounded-full border transition-colors font-medium",
-            autoDetect
-              ? "bg-accent/15 text-accent border-accent/30"
-              : "bg-secondary text-muted-foreground"
-          )}
-        >
-          Auto-detect: {autoDetect ? "On" : "Off"}
-        </button>
-
-        <div className="h-5 w-px bg-border" />
-
-        <div className="flex items-center gap-1">
-          {[
-            { value: "scan" as const, label: "Scan", icon: ScanLine },
-            {
-              value: "outfit-build" as const,
-              label: "Outfit Build",
-              icon: Shirt,
-            },
-            {
-              value: "style-check" as const,
-              label: "Style Check",
-              icon: CheckCircle,
-            },
-          ].map((m) => (
-            <button
-              key={m.value}
-              onClick={() => setMode(m.value)}
-              className={cn(
-                "flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-full border transition-colors",
-                mode === m.value
-                  ? "bg-primary text-primary-foreground border-primary"
-                  : "bg-background text-muted-foreground hover:border-foreground/20"
-              )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setReviewDialogOpen(false)}>
+              Later
+            </Button>
+            <Button
+              type="button"
+              className="gap-1.5"
+              onClick={() => {
+                setReviewDialogOpen(false)
+                router.push("/scan?source=live")
+              }}
             >
-              <m.icon className="size-3" />
-              {m.label}
-            </button>
-          ))}
-        </div>
-      </div>
-    </div>
+              <Images className="size-3.5" />
+              Review Captures
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
 

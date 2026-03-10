@@ -46,6 +46,14 @@ export type ClothingItem = {
   season: "Summer" | "Winter" | "All"
 }
 
+export type LiveCapture = {
+  id: string
+  createdAt: string
+  imageDataUrl: string
+  source: "live-vision"
+  sessionId?: string
+}
+
 export type Outfit = {
   id: string
   name: string

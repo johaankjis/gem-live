@@ -22,7 +22,12 @@ import {
   googleAuthProvider,
   isFirebaseConfigured,
 } from "@/lib/firebase/client"
-import { normalizeClothingItem, type ClothingItem, type Outfit } from "@/lib/data"
+import {
+  normalizeClothingItem,
+  type ClothingItem,
+  type LiveCapture,
+  type Outfit,
+} from "@/lib/data"
 import {
   calculateStyleScore,
   generateWardrobeGaps,
@@ -32,6 +37,7 @@ import {
 } from "@/lib/wardrobe-intelligence"
 
 const STORAGE_KEY = "closet-copilot-state-v1"
+const LIVE_CAPTURE_STORAGE_KEY = "closet-copilot-live-captures-v1"
 const DEMO_ITEM_IDS = new Set(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"])
 const DEMO_OUTFIT_IDS = new Set(["o1", "o2", "o3", "o4"])
 
@@ -45,6 +51,11 @@ const DEFAULT_WEATHER: WeatherSnapshot = {
 type PersistedState = {
   items?: ClothingItem[]
   outfits?: Outfit[]
+  updatedAt?: string
+}
+
+type PersistedLiveCaptureState = {
+  liveCaptures?: LiveCapture[]
   updatedAt?: string
 }
 
@@ -73,6 +84,7 @@ export type AuthUser = {
 type ClosetCopilotContextValue = {
   items: ClothingItem[]
   outfits: Outfit[]
+  liveCaptures: LiveCapture[]
   weather: WeatherSnapshot
   wardrobeGaps: ReturnType<typeof generateWardrobeGaps>
   styleScore: number
@@ -83,6 +95,9 @@ type ClosetCopilotContextValue = {
   addItems: (incomingItems: ClothingItem[]) => void
   updateItem: (itemId: string, updates: Partial<ClothingItem>) => void
   removeItem: (itemId: string) => void
+  addLiveCapture: (capture: LiveCapture) => void
+  removeLiveCapture: (captureId: string) => void
+  clearLiveCaptures: (captureIds?: string[]) => void
   saveRecommendation: (recommendation: OutfitRecommendation, occasion: string) => Outfit
   markOutfitWorn: (outfitId: string, itemIds?: string[]) => void
   signInWithGoogle: () => Promise<void>
@@ -120,12 +135,38 @@ function writeLocalState(state: PersistedState) {
   window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
 }
 
+function readLiveCaptureState(): PersistedLiveCaptureState | null {
+  try {
+    const raw = window.localStorage.getItem(LIVE_CAPTURE_STORAGE_KEY)
+    if (!raw) return null
+    return JSON.parse(raw) as PersistedLiveCaptureState
+  } catch {
+    return null
+  }
+}
+
+function writeLiveCaptureState(state: PersistedLiveCaptureState) {
+  window.localStorage.setItem(LIVE_CAPTURE_STORAGE_KEY, JSON.stringify(state))
+}
+
 function isDemoItem(item: ClothingItem) {
   return DEMO_ITEM_IDS.has(item.id) || item.image.startsWith("/placeholder-")
 }
 
 function isDemoOutfit(outfit: Outfit) {
   return DEMO_OUTFIT_IDS.has(outfit.id)
+}
+
+function normalizeLiveCapture(entry: LiveCapture): LiveCapture | null {
+  if (!entry?.id || !entry?.imageDataUrl || !entry?.createdAt) return null
+
+  return {
+    id: entry.id,
+    createdAt: entry.createdAt,
+    imageDataUrl: entry.imageDataUrl,
+    source: "live-vision",
+    sessionId: entry.sessionId,
+  }
 }
 
 function normalizeState(source: PersistedState | null): { items: ClothingItem[]; outfits: Outfit[] } {
@@ -144,6 +185,13 @@ function normalizeState(source: PersistedState | null): { items: ClothingItem[];
   return { items, outfits }
 }
 
+function normalizeLiveCaptureState(source: PersistedLiveCaptureState | null): LiveCapture[] {
+  return (Array.isArray(source?.liveCaptures) ? source.liveCaptures : [])
+    .map(normalizeLiveCapture)
+    .filter((entry): entry is LiveCapture => Boolean(entry))
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+}
+
 function userStateDoc(uid: string) {
   if (!firestoreDb) throw new Error("Firestore is not initialized")
   return doc(firestoreDb, "users", uid, "private", "closetState")
@@ -152,6 +200,7 @@ function userStateDoc(uid: string) {
 export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ClothingItem[]>([])
   const [outfits, setOutfits] = useState<Outfit[]>([])
+  const [liveCaptures, setLiveCaptures] = useState<LiveCapture[]>([])
   const [weather] = useState<WeatherSnapshot>(DEFAULT_WEATHER)
   const [hydrated, setHydrated] = useState(false)
   const [authReady, setAuthReady] = useState(false)
@@ -165,6 +214,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       const normalized = normalizeState(state)
       setItems(normalized.items)
       setOutfits(normalized.outfits)
+      setLiveCaptures(normalizeLiveCaptureState(readLiveCaptureState()))
     }
 
     if (!isFirebaseConfigured || !firebaseAuth) {
@@ -246,6 +296,15 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     writeLocalState(payload)
   }, [items, outfits, hydrated, user])
 
+  useEffect(() => {
+    if (!hydrated) return
+
+    writeLiveCaptureState({
+      liveCaptures,
+      updatedAt: new Date().toISOString(),
+    })
+  }, [liveCaptures, hydrated])
+
   const addItems = useCallback((incomingItems: ClothingItem[]) => {
     setItems((prevItems) => {
       const existingIds = new Set(prevItems.map((item) => item.id))
@@ -274,6 +333,32 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
   const removeItem = useCallback((itemId: string) => {
     setItems((prevItems) => prevItems.filter((item) => item.id !== itemId))
     setOutfits((prevOutfits) => prevOutfits.filter((outfit) => !outfit.items.includes(itemId)))
+  }, [])
+
+  const addLiveCapture = useCallback((capture: LiveCapture) => {
+    setLiveCaptures((prevCaptures) => {
+      if (prevCaptures.some((entry) => entry.id === capture.id)) {
+        return prevCaptures
+      }
+
+      const normalized = normalizeLiveCapture(capture)
+      if (!normalized) return prevCaptures
+      return [normalized, ...prevCaptures]
+    })
+  }, [])
+
+  const removeLiveCapture = useCallback((captureId: string) => {
+    setLiveCaptures((prevCaptures) => prevCaptures.filter((capture) => capture.id !== captureId))
+  }, [])
+
+  const clearLiveCaptures = useCallback((captureIds?: string[]) => {
+    if (!captureIds || captureIds.length === 0) {
+      setLiveCaptures([])
+      return
+    }
+
+    const blockedIds = new Set(captureIds)
+    setLiveCaptures((prevCaptures) => prevCaptures.filter((capture) => !blockedIds.has(capture.id)))
   }, [])
 
   const saveRecommendation = useCallback(
@@ -352,6 +437,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     () => ({
       items,
       outfits,
+      liveCaptures,
       weather,
       wardrobeGaps,
       styleScore,
@@ -362,6 +448,9 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       addItems,
       updateItem,
       removeItem,
+      addLiveCapture,
+      removeLiveCapture,
+      clearLiveCaptures,
       saveRecommendation,
       markOutfitWorn,
       signInWithGoogle,
@@ -370,6 +459,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     [
       items,
       outfits,
+      liveCaptures,
       weather,
       wardrobeGaps,
       styleScore,
@@ -380,6 +470,9 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       addItems,
       updateItem,
       removeItem,
+      addLiveCapture,
+      removeLiveCapture,
+      clearLiveCaptures,
       saveRecommendation,
       markOutfitWorn,
       signInWithGoogle,
