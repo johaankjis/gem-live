@@ -168,11 +168,12 @@ async function loadImageElement(src: string) {
 
 async function extractFaceOnlyImage(src: string) {
   const image = await loadImageElement(src)
+  const outputSize = 1024
   const fallbackBounds = {
-    x: image.width * 0.2,
-    y: image.height * 0.08,
-    width: image.width * 0.6,
-    height: image.height * 0.72,
+    x: image.width * 0.14,
+    y: image.height * 0.02,
+    width: image.width * 0.72,
+    height: image.height * 0.86,
   }
 
   let faceBounds = fallbackBounds
@@ -193,10 +194,10 @@ async function extractFaceOnlyImage(src: string) {
         if (face?.boundingBox) {
           const { x, y, width, height } = face.boundingBox
           faceBounds = {
-            x: x - width * 0.18,
-            y: y - height * 0.2,
-            width: width * 1.36,
-            height: height * 1.45,
+            x: x - width * 0.26,
+            y: y - height * 0.42,
+            width: width * 1.52,
+            height: height * 1.95,
           }
 
           const leftEye = getLandmarkPoint(face, ["leftEye"])
@@ -217,8 +218,8 @@ async function extractFaceOnlyImage(src: string) {
   const cropHeight = clamp(faceBounds.height, 1, image.height - cropY)
 
   const canvas = document.createElement("canvas")
-  canvas.width = 512
-  canvas.height = 512
+  canvas.width = outputSize
+  canvas.height = outputSize
   const context = canvas.getContext("2d")
 
   if (!context) {
@@ -228,22 +229,48 @@ async function extractFaceOnlyImage(src: string) {
   context.clearRect(0, 0, canvas.width, canvas.height)
   context.save()
   context.translate(canvas.width / 2, canvas.height / 2)
-  context.beginPath()
-  context.ellipse(0, 18, 120, 150, 0, 0, Math.PI * 2)
-  context.closePath()
-  context.clip()
   context.rotate(-rotation)
+
+  const drawWidth = outputSize * 0.82
+  const drawHeight = outputSize * 1.04
   context.drawImage(
     image,
     cropX,
     cropY,
     cropWidth,
     cropHeight,
-    -132,
-    -170,
-    264,
-    330
+    -drawWidth / 2,
+    -drawHeight * 0.56,
+    drawWidth,
+    drawHeight
   )
+  context.restore()
+
+  context.save()
+  context.globalCompositeOperation = "destination-in"
+  const gradient = context.createRadialGradient(
+    outputSize * 0.5,
+    outputSize * 0.52,
+    outputSize * 0.2,
+    outputSize * 0.5,
+    outputSize * 0.52,
+    outputSize * 0.5
+  )
+  gradient.addColorStop(0, "rgba(255,255,255,1)")
+  gradient.addColorStop(0.82, "rgba(255,255,255,1)")
+  gradient.addColorStop(1, "rgba(255,255,255,0)")
+  context.fillStyle = gradient
+  context.beginPath()
+  context.ellipse(
+    outputSize * 0.5,
+    outputSize * 0.54,
+    outputSize * 0.31,
+    outputSize * 0.42,
+    0,
+    0,
+    Math.PI * 2
+  )
+  context.fill()
   context.restore()
 
   return canvas.toDataURL("image/png")

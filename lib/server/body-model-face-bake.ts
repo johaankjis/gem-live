@@ -19,6 +19,7 @@ type GlbJson = {
   accessors?: Array<Record<string, unknown>>
   bufferViews?: Array<Record<string, unknown>>
   buffers?: Array<Record<string, unknown>>
+  extensionsUsed?: string[]
   images?: Array<Record<string, unknown>>
   materials?: Array<Record<string, unknown>>
   meshes?: Array<{
@@ -45,11 +46,36 @@ type BodyBounds = {
   maxZ: number
 }
 
+type Point3 = {
+  x: number
+  y: number
+  z: number
+}
+
+type FaceAnchors3d = {
+  leftEye: Point3
+  rightEye: Point3
+  nose: Point3
+  leftEar?: Point3
+  rightEar?: Point3
+  mouthLeft?: Point3
+  mouthRight?: Point3
+  chin?: Point3
+  jawLeft?: Point3
+  jawRight?: Point3
+}
+
+type FaceLiftVector = {
+  axis: "x" | "z"
+  direction: 1 | -1
+}
+
 type FaceSelection = {
   faceIndices: Uint16Array | Uint32Array
   faceVertexMask: Uint8Array
   faceBounds: BodyBounds
   bodyBounds: BodyBounds
+  liftVector: FaceLiftVector
 }
 
 const GLB_MAGIC = "glTF"
@@ -101,6 +127,122 @@ function maxIndexOf(values: ArrayLike<number>) {
   }
 
   return max
+}
+
+function point3FromUnknown(value: unknown) {
+  const tuple =
+    Array.isArray(value) && value.length >= 3
+      ? { x: value[0], y: value[1], z: value[2] }
+      : value && typeof value === "object"
+        ? {
+            x: (value as { x?: unknown }).x,
+            y: (value as { y?: unknown }).y,
+            z: (value as { z?: unknown }).z,
+          }
+        : undefined
+
+  if (!tuple) return undefined
+
+  const { x, y, z } = tuple
+  if (typeof x !== "number" || !Number.isFinite(x)) return undefined
+  if (typeof y !== "number" || !Number.isFinite(y)) return undefined
+  if (typeof z !== "number" || !Number.isFinite(z)) return undefined
+  return { x, y, z }
+}
+
+function point3FromNamedValue(named: Record<string, unknown>, aliases: string[]) {
+  for (const alias of aliases) {
+    const point = point3FromUnknown(named[alias])
+    if (point) {
+      return point
+    }
+  }
+
+  return undefined
+}
+
+function getPrimaryMetadataPerson(metadata: unknown) {
+  if (!metadata || typeof metadata !== "object") return undefined
+
+  const people = (metadata as { people?: unknown }).people
+  if (Array.isArray(people) && people[0] && typeof people[0] === "object") {
+    return people[0] as Record<string, unknown>
+  }
+
+  return undefined
+}
+
+function getNamedModelFaceAnchors3d(person: Record<string, unknown>) {
+  const named =
+    (person.keypoints_3d_by_name as Record<string, unknown> | undefined) ??
+    (person.keypointsByName3d as Record<string, unknown> | undefined)
+
+  if (!named || typeof named !== "object") return undefined
+
+  const leftEye = point3FromNamedValue(named, ["left_eye", "leftEye"])
+  const rightEye = point3FromNamedValue(named, ["right_eye", "rightEye"])
+  const nose = point3FromNamedValue(named, ["nose", "nose_tip", "noseTip"])
+  const leftEar = point3FromNamedValue(named, ["left_ear", "leftEar"])
+  const rightEar = point3FromNamedValue(named, ["right_ear", "rightEar"])
+  const mouthLeft = point3FromNamedValue(named, [
+    "mouth_left",
+    "mouthLeft",
+    "left_mouth",
+    "leftMouth",
+    "left_mouth_corner",
+    "leftMouthCorner",
+    "mouth_left_corner",
+    "mouthLeftCorner",
+    "lip_left",
+    "lipLeft",
+    "left_lip",
+    "leftLip",
+  ])
+  const mouthRight = point3FromNamedValue(named, [
+    "mouth_right",
+    "mouthRight",
+    "right_mouth",
+    "rightMouth",
+    "right_mouth_corner",
+    "rightMouthCorner",
+    "mouth_right_corner",
+    "mouthRightCorner",
+    "lip_right",
+    "lipRight",
+    "right_lip",
+    "rightLip",
+  ])
+  const chin = point3FromNamedValue(named, ["chin", "chin_tip", "chinTip", "jaw_center", "jawCenter", "menton"])
+  const jawLeft = point3FromNamedValue(named, ["jaw_left", "jawLeft", "left_jaw", "leftJaw", "left_jawline", "leftJawline"])
+  const jawRight = point3FromNamedValue(named, ["jaw_right", "jawRight", "right_jaw", "rightJaw", "right_jawline", "rightJawline"])
+
+  if (!leftEye || !rightEye || !nose) return undefined
+  return { leftEye, rightEye, nose, leftEar, rightEar, mouthLeft, mouthRight, chin, jawLeft, jawRight }
+}
+
+function getIndexedModelFaceAnchors3d(person: Record<string, unknown>) {
+  const keypoints3d = Array.isArray(person.keypoints_3d) ? person.keypoints_3d : undefined
+  const pick = (index: number) => point3FromUnknown(keypoints3d?.[index])
+
+  const nose = pick(0)
+  const leftEye = pick(1)
+  const rightEye = pick(2)
+  const leftEar = pick(3)
+  const rightEar = pick(4)
+
+  if (!leftEye || !rightEye || !nose) return undefined
+  return { leftEye, rightEye, nose, leftEar, rightEar }
+}
+
+function extractModelFaceAnchors3d(metadata?: unknown): FaceAnchors3d | undefined {
+  const person = getPrimaryMetadataPerson(metadata)
+  if (!person) return undefined
+
+  return getNamedModelFaceAnchors3d(person) ?? getIndexedModelFaceAnchors3d(person)
+}
+
+function pointAxisValue(point: Point3, axis: "x" | "z") {
+  return axis === "x" ? point.x : point.z
 }
 
 function typedArrayToBuffer(view: ArrayBufferView) {
@@ -282,7 +424,137 @@ function createSequentialIndices(vertexCount: number) {
   return indices
 }
 
-function selectFaceRegion(positions: Float32Array, indices: Uint32Array | Uint16Array): FaceSelection {
+function selectFaceRegionFromMetadata(
+  positions: Float32Array,
+  indices: Uint32Array | Uint16Array,
+  modelMetadata?: unknown
+) {
+  const anchors = extractModelFaceAnchors3d(modelMetadata)
+  if (!anchors) {
+    return undefined
+  }
+
+  const eyeCenter = {
+    x: (anchors.leftEye.x + anchors.rightEye.x) / 2,
+    y: (anchors.leftEye.y + anchors.rightEye.y) / 2,
+    z: (anchors.leftEye.z + anchors.rightEye.z) / 2,
+  }
+  const horizontalNoseDelta = {
+    x: anchors.nose.x - eyeCenter.x,
+    z: anchors.nose.z - eyeCenter.z,
+  }
+  const frontAxis: FaceLiftVector["axis"] =
+    Math.abs(horizontalNoseDelta.x) >= Math.abs(horizontalNoseDelta.z) ? "x" : "z"
+  const rawFrontDelta = frontAxis === "x" ? horizontalNoseDelta.x : horizontalNoseDelta.z
+  const frontDirection: FaceLiftVector["direction"] = rawFrontDelta >= 0 ? 1 : -1
+  const sideAxis: FaceLiftVector["axis"] = frontAxis === "x" ? "z" : "x"
+
+  const sideAndHeightAnchors = [
+    anchors.leftEye,
+    anchors.rightEye,
+    anchors.nose,
+    anchors.leftEar,
+    anchors.rightEar,
+    anchors.mouthLeft,
+    anchors.mouthRight,
+    anchors.chin,
+    anchors.jawLeft,
+    anchors.jawRight,
+  ].filter((point): point is Point3 => Boolean(point))
+
+  const frontAnchors = [
+    anchors.leftEye,
+    anchors.rightEye,
+    anchors.nose,
+    anchors.mouthLeft,
+    anchors.mouthRight,
+    anchors.chin,
+    anchors.jawLeft,
+    anchors.jawRight,
+  ].filter((point): point is Point3 => Boolean(point))
+
+  if (sideAndHeightAnchors.length < 3 || frontAnchors.length < 3) {
+    return undefined
+  }
+
+  const yValues = sideAndHeightAnchors.map((point) => point.y)
+  const minY = Math.min(...yValues)
+  const maxY = Math.max(...yValues)
+  const ySpan = Math.max(maxY - minY, Math.abs(anchors.leftEye.y - anchors.nose.y), 1e-4)
+
+  const sideValues = sideAndHeightAnchors.map((point) => pointAxisValue(point, sideAxis))
+  const sideMin = Math.min(...sideValues)
+  const sideMax = Math.max(...sideValues)
+  const sideSpan = Math.max(
+    sideMax - sideMin,
+    Math.abs(pointAxisValue(anchors.rightEye, sideAxis) - pointAxisValue(anchors.leftEye, sideAxis)),
+    1e-4
+  )
+
+  const frontValues = frontAnchors.map((point) => pointAxisValue(point, frontAxis) * frontDirection)
+  const frontMin = Math.min(...frontValues)
+  const frontMax = Math.max(...frontValues)
+  const frontSpan = Math.max(frontMax - frontMin, Math.abs(rawFrontDelta), 1e-4)
+
+  const faceVertexMask = new Uint8Array(positions.length / 3)
+  const selectedIndices: number[] = []
+  const yMinThreshold = minY - ySpan * 0.28
+  const yMaxThreshold = maxY + ySpan * 0.34
+  const sideCenter = (sideMin + sideMax) / 2
+  const sideHalfWidth = (sideMax - sideMin) / 2 + sideSpan * 0.22
+  const frontThreshold = frontMin - frontSpan * 0.18
+
+  for (let offset = 0; offset < indices.length; offset += 3) {
+    const a = indices[offset]
+    const b = indices[offset + 1]
+    const c = indices[offset + 2]
+
+    const ax = positions[a * 3]
+    const ay = positions[a * 3 + 1]
+    const az = positions[a * 3 + 2]
+    const bx = positions[b * 3]
+    const by = positions[b * 3 + 1]
+    const bz = positions[b * 3 + 2]
+    const cx = positions[c * 3]
+    const cy = positions[c * 3 + 1]
+    const cz = positions[c * 3 + 2]
+
+    const centroidX = (ax + bx + cx) / 3
+    const centroidY = (ay + by + cy) / 3
+    const centroidZ = (az + bz + cz) / 3
+    const centroidSide = sideAxis === "x" ? centroidX : centroidZ
+    const centroidFront = (frontAxis === "x" ? centroidX : centroidZ) * frontDirection
+
+    if (centroidY < yMinThreshold || centroidY > yMaxThreshold) continue
+    if (Math.abs(centroidSide - sideCenter) > sideHalfWidth) continue
+    if (centroidFront < frontThreshold) continue
+
+    selectedIndices.push(a, b, c)
+    faceVertexMask[a] = 1
+    faceVertexMask[b] = 1
+    faceVertexMask[c] = 1
+  }
+
+  if (selectedIndices.length === 0) {
+    return undefined
+  }
+
+  const maxSelectedIndex = maxIndexOf(selectedIndices)
+  const FaceIndexArray = maxSelectedIndex > 65_535 ? Uint32Array : Uint16Array
+
+  return {
+    faceIndices: FaceIndexArray.from(selectedIndices),
+    faceVertexMask,
+    faceBounds: computeBounds(positions, faceVertexMask),
+    bodyBounds: computeBounds(positions),
+    liftVector: {
+      axis: frontAxis,
+      direction: frontDirection,
+    },
+  }
+}
+
+function selectFaceRegionWithHeuristic(positions: Float32Array, indices: Uint32Array | Uint16Array): FaceSelection {
   const bodyBounds = computeBounds(positions)
   const bodyHeight = bodyBounds.maxY - bodyBounds.minY
   const headYThreshold = bodyBounds.minY + bodyHeight * 0.86
@@ -342,7 +614,19 @@ function selectFaceRegion(positions: Float32Array, indices: Uint32Array | Uint16
     faceVertexMask,
     faceBounds: computeBounds(positions, faceVertexMask),
     bodyBounds,
+    liftVector: {
+      axis: "z",
+      direction: 1,
+    },
   }
+}
+
+function selectFaceRegion(
+  positions: Float32Array,
+  indices: Uint32Array | Uint16Array,
+  modelMetadata?: unknown
+): FaceSelection {
+  return selectFaceRegionFromMetadata(positions, indices, modelMetadata) ?? selectFaceRegionWithHeuristic(positions, indices)
 }
 
 function computeBarycentricCoordinates(point: Point, triangle: [Point, Point, Point]) {
@@ -483,14 +767,18 @@ function createFaceUvAccessorData(
 function createLiftedFacePositions(
   positions: Float32Array,
   faceVertexMask: Uint8Array,
-  bodyBounds: BodyBounds
+  bodyBounds: BodyBounds,
+  liftVector: FaceLiftVector
 ) {
   const lifted = new Float32Array(positions)
-  const zOffset = Math.max((bodyBounds.maxZ - bodyBounds.minZ) * 0.008, 0.0035)
+  const axisExtent =
+    liftVector.axis === "x" ? bodyBounds.maxX - bodyBounds.minX : bodyBounds.maxZ - bodyBounds.minZ
+  const axisOffset = Math.max(axisExtent * 0.008, 0.0035)
+  const componentIndex = liftVector.axis === "x" ? 0 : 2
 
   for (let index = 0; index < faceVertexMask.length; index += 1) {
     if (!faceVertexMask[index]) continue
-    lifted[index * 3 + 2] += zOffset
+    lifted[index * 3 + componentIndex] += axisOffset * liftVector.direction
   }
 
   return lifted
@@ -614,8 +902,13 @@ export async function bakeFaceTexturedBodyModel(params: {
       ? sourceIndices
       : Uint32Array.from(sourceIndices)
 
-  const faceSelection = selectFaceRegion(positions, indices)
-  const bakedPositions = createLiftedFacePositions(positions, faceSelection.faceVertexMask, faceSelection.bodyBounds)
+  const faceSelection = selectFaceRegion(positions, indices, params.modelMetadata)
+  const bakedPositions = createLiftedFacePositions(
+    positions,
+    faceSelection.faceVertexMask,
+    faceSelection.bodyBounds,
+    faceSelection.liftVector
+  )
   const uvData = createFaceUvAccessorData(
     positions,
     faceSelection.faceVertexMask,
@@ -697,6 +990,9 @@ export async function bakeFaceTexturedBodyModel(params: {
     name: "baked-face-material",
     alphaMode: "BLEND",
     doubleSided: true,
+    extensions: {
+      KHR_materials_unlit: {},
+    },
     pbrMetallicRoughness: {
       baseColorFactor: [1, 1, 1, 1],
       metallicFactor: 0,
@@ -710,9 +1006,17 @@ export async function bakeFaceTexturedBodyModel(params: {
 
   const targetMesh = json.meshes?.[target.meshIndex]
   assert(targetMesh?.primitives, "Body mesh primitives are missing")
+  const sourcePrimitive = targetMesh.primitives[target.primitiveIndex] as {
+    attributes?: Record<string, number>
+  }
+  const inheritedAttributes = { ...(sourcePrimitive.attributes ?? {}) }
+
+  delete inheritedAttributes.POSITION
+  delete inheritedAttributes.TEXCOORD_0
 
   targetMesh.primitives.push({
     attributes: {
+      ...inheritedAttributes,
       POSITION: bakedPositionAccessorIndex,
       TEXCOORD_0: bakedUvAccessorIndex,
     },
@@ -720,6 +1024,10 @@ export async function bakeFaceTexturedBodyModel(params: {
     material: materialIndex,
     mode: 4,
   })
+
+  if (!(json.extensionsUsed ?? []).includes("KHR_materials_unlit")) {
+    json.extensionsUsed = [...(json.extensionsUsed ?? []), "KHR_materials_unlit"]
+  }
 
   ;(json.buffers ??= [{ byteLength: 0 }])
   json.buffers[0] = {

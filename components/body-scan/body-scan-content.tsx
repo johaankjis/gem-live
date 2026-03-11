@@ -78,6 +78,7 @@ const MAX_AUTO_POLL_DURATION_MINUTES = 12
 const POLL_LIMIT = Math.ceil((MAX_AUTO_POLL_DURATION_MINUTES * 60_000) / POLL_INTERVAL_MS)
 const CAPTURE_STORAGE_KEY = "body-scan:capture-assets"
 const TASK_STORAGE_KEY = "body-scan:task"
+const FACE_BAKE_VERSION = "v2"
 
 function revokeObjectUrl(url?: string) {
   if (url?.startsWith("blob:")) {
@@ -284,9 +285,13 @@ export function BodyScanContent() {
   const isBusy = isReadingImage || isSubmitting || isTaskActive
   const generationPreviewAsset = captures.render ?? captures.front
   const generationSourceLabel = captures.render ? "Render photo" : "Front reference"
+  const faceBakeFaceDataUrl = captures.face?.dataUrl ?? null
+  const faceBakeTaskId = task?.status === "ready" ? task.taskId : null
+  const faceBakeModelUrl = task?.status === "ready" ? task.modelUrl ?? null : null
+  const faceBakeMetadataKey = task?.metadata ? JSON.stringify(task.metadata) : ""
   const faceBakeRequestKey =
-    task?.status === "ready" && task.modelUrl && captures.face?.dataUrl
-      ? `${task.taskId}:${captures.face.dataUrl}`
+    faceBakeTaskId && faceBakeModelUrl && faceBakeFaceDataUrl
+      ? `${FACE_BAKE_VERSION}:${faceBakeTaskId}:${faceBakeModelUrl}:${faceBakeFaceDataUrl}:${faceBakeMetadataKey}`
       : null
   const resolvedModelUrl = faceBake.status === "ready" && faceBake.modelUrl ? faceBake.modelUrl : task?.modelUrl
 
@@ -446,7 +451,7 @@ export function BodyScanContent() {
   }, [faceBake.modelUrl])
 
   useEffect(() => {
-    if (!faceBakeRequestKey || !task?.modelUrl || !captures.face?.dataUrl) {
+    if (!faceBakeRequestKey || !faceBakeModelUrl || !faceBakeFaceDataUrl) {
       lastFaceBakeKeyRef.current = null
       setFaceBake((current) => {
         if (current.status === "idle" && !current.modelUrl && !current.error) {
@@ -463,6 +468,11 @@ export function BodyScanContent() {
       return
     }
 
+    const requestKey = faceBakeRequestKey
+    const modelUrl = faceBakeModelUrl
+    const faceImageDataUrl = faceBakeFaceDataUrl
+    const modelMetadata = task?.metadata
+
     lastFaceBakeKeyRef.current = faceBakeRequestKey
     let cancelled = false
 
@@ -470,16 +480,16 @@ export function BodyScanContent() {
       revokeObjectUrl(current.modelUrl)
       return {
         status: "processing",
-        requestKey: faceBakeRequestKey,
+        requestKey,
       }
     })
 
     void (async () => {
       try {
         const bakedModelBlob = await requestFaceBakedBodyModel({
-          modelUrl: task.modelUrl!,
-          faceImageDataUrl: captures.face!.dataUrl,
-          modelMetadata: task.metadata,
+          modelUrl,
+          faceImageDataUrl,
+          modelMetadata,
         })
 
         if (cancelled) return
@@ -489,7 +499,7 @@ export function BodyScanContent() {
           revokeObjectUrl(current.modelUrl)
           return {
             status: "ready",
-            requestKey: faceBakeRequestKey,
+            requestKey,
             modelUrl: bakedModelUrl,
           }
         })
@@ -503,7 +513,7 @@ export function BodyScanContent() {
 
         setFaceBake((current) => ({
           status: "failed",
-          requestKey: faceBakeRequestKey,
+          requestKey,
           error: error instanceof Error ? error.message : "Could not bake the face texture onto the model.",
           modelUrl: current.modelUrl,
         }))
@@ -513,7 +523,7 @@ export function BodyScanContent() {
     return () => {
       cancelled = true
     }
-  }, [captures.face?.dataUrl, faceBakeRequestKey, task?.modelUrl])
+  }, [faceBakeFaceDataUrl, faceBakeModelUrl, faceBakeRequestKey])
 
   const openFilePicker = (view: UploadSlot) => {
     if (isBusy) return
@@ -964,6 +974,8 @@ export function BodyScanContent() {
                   src={resolvedModelUrl}
                   alt="Generated 3D avatar"
                   poster={task.thumbnailUrl ?? generationPreviewAsset?.dataUrl}
+                  faceOverlayUrl={captures.face?.dataUrl}
+                  faceOverlayAlt="Face overlay preview"
                   className="relative h-full w-full"
                 />
               ) : generationPreviewAsset ? (
