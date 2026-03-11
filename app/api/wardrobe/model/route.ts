@@ -1,9 +1,5 @@
 import { NextResponse } from "next/server"
-import {
-  createTripoImageToModelTask,
-  getTripoTask,
-  isTripoConfigured,
-} from "@/lib/server/tripo"
+import { getGarmentModelProvider } from "@/lib/server/model-providers"
 
 function isHttpUrl(value: string) {
   try {
@@ -23,8 +19,9 @@ function inferFileType(imageUrl: string) {
 
 export async function POST(request: Request) {
   try {
-    if (!isTripoConfigured()) {
-      return NextResponse.json({ error: "TRIPO_API_KEY is not configured" }, { status: 503 })
+    const provider = getGarmentModelProvider()
+    if (!provider.isConfigured()) {
+      return NextResponse.json({ error: "Garment 3D provider is not configured" }, { status: 503 })
     }
 
     const body = (await request.json()) as { imageUrl?: string }
@@ -39,12 +36,13 @@ export async function POST(request: Request) {
       )
     }
 
-    const task = await createTripoImageToModelTask({
+    const task = await provider.createTask({
       imageUrl: body.imageUrl,
       fileType: inferFileType(body.imageUrl),
     })
 
     return NextResponse.json({
+      provider: task.provider,
       taskId: task.taskId,
       status: task.status,
     })
@@ -56,8 +54,9 @@ export async function POST(request: Request) {
 
 export async function GET(request: Request) {
   try {
-    if (!isTripoConfigured()) {
-      return NextResponse.json({ error: "TRIPO_API_KEY is not configured" }, { status: 503 })
+    const provider = getGarmentModelProvider()
+    if (!provider.isConfigured()) {
+      return NextResponse.json({ error: "Garment 3D provider is not configured" }, { status: 503 })
     }
 
     const { searchParams } = new URL(request.url)
@@ -66,9 +65,10 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "taskId is required" }, { status: 400 })
     }
 
-    const task = await getTripoTask(taskId)
+    const task = await provider.getTask(taskId)
 
     return NextResponse.json({
+      provider: task.provider,
       taskId: task.taskId,
       status: task.status,
       modelUrl: task.modelUrl,

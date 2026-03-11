@@ -39,6 +39,7 @@ import { toast } from "@/hooks/use-toast"
 
 type ModelTaskPayload = {
   error?: string
+  provider?: ClothingModel3d["provider"]
   taskId?: string
   status?: string
   modelUrl?: string
@@ -199,7 +200,7 @@ export function ScanContent() {
       if (!response.ok) {
         updateItem(itemId, {
           model3d: {
-            provider: "tripo",
+            provider: payload.provider ?? "tripo",
             status: "failed",
             taskId,
             error: payload.error ?? "Failed to refresh 3D model status.",
@@ -211,7 +212,7 @@ export function ScanContent() {
       const status = normalizeModelStatus(payload.status)
       updateItem(itemId, {
         model3d: {
-          provider: "tripo",
+          provider: payload.provider ?? "tripo",
           status,
           taskId,
           modelUrl: payload.modelUrl,
@@ -269,7 +270,7 @@ export function ScanContent() {
           url: remoteUrl,
         },
         model3d: {
-          provider: "tripo",
+          provider: payload.provider ?? item.model3d?.provider ?? "tripo",
           status: normalizeModelStatus(payload.status),
           taskId: payload.taskId,
           requestedAt: item.model3d?.requestedAt ?? new Date().toISOString(),

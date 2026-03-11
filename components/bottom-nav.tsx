@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Shirt,
   Bookmark,
+  ScanLine,
   Video,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -13,6 +14,7 @@ import { cn } from "@/lib/utils"
 const navItems = [
   { title: "Home", href: "/", icon: LayoutDashboard },
   { title: "Closet", href: "/closet", icon: Shirt },
+  { title: "Body", href: "/body-scan", icon: ScanLine },
   { title: "Live", href: "/live-vision", icon: Video },
   { title: "Outfits", href: "/outfits", icon: Bookmark },
 ]

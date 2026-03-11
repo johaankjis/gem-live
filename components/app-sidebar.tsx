@@ -41,6 +41,7 @@ const navItems = [
   { title: "Closet", href: "/closet", icon: Shirt },
   { title: "Outfits", href: "/outfits", icon: Bookmark },
   { title: "Scan & Add", href: "/scan", icon: ScanLine },
+  { title: "Body Scan", href: "/body-scan", icon: ScanLine },
   { title: "Style Check", href: "/style-check", icon: CheckCircle },
   { title: "Live Vision", href: "/live-vision", icon: Video },
 ]

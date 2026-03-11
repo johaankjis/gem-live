@@ -61,6 +61,7 @@ export function ItemDetailDrawer({
       })
       const payload = (await response.json()) as {
         error?: string
+        provider?: ClothingModel3d["provider"]
         status?: string
         modelUrl?: string
         thumbnailUrl?: string
@@ -74,7 +75,7 @@ export function ItemDetailDrawer({
       const status = normalizeModelStatus(payload.status)
       updateItem(item.id, {
         model3d: {
-          provider: "tripo",
+          provider: payload.provider ?? item.model3d.provider,
           status,
           taskId: item.model3d.taskId,
           modelUrl: payload.modelUrl,
@@ -86,7 +87,7 @@ export function ItemDetailDrawer({
     } catch (error) {
       updateItem(item.id, {
         model3d: {
-          provider: "tripo",
+          provider: item.model3d.provider,
           status: "failed",
           taskId: item.model3d.taskId,
           error: error instanceof Error ? error.message : "Could not refresh the 3D model status.",

@@ -10,18 +10,19 @@ import {
   Mic,
   SwitchCamera,
   Flashlight,
-  ScanLine,
   Shirt,
   CheckCircle,
   Sparkles,
   Hand,
   Images,
   PlusSquare,
+  UserSquare2,
 } from "lucide-react"
 import {
   startAudioConversation,
   type AudioConversationController,
 } from "firebase/ai"
+import { LiveBodyScanPanel } from "@/components/body-scan/live-body-scan-panel"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -42,7 +43,7 @@ import {
   type GeminiLiveSession,
 } from "@/lib/client/gemini-live"
 
-type LiveMode = "scan" | "outfit-build" | "style-check"
+type LiveMode = "scan" | "body-scan" | "outfit-build" | "style-check"
 type ConnectionState = "disconnected" | "connecting" | "live" | "paused"
 type ChatMessage = {
   id: string
@@ -108,6 +109,21 @@ function getLiveSystemInstruction(mode: LiveMode) {
     ].join(" ")
   }
 
+  if (mode === "body-scan") {
+    return [
+      "You are Closet Copilot Body Scan Guide, a realtime voice assistant helping the user capture clean body-scan reference photos from a live camera stream.",
+      "Your job is to guide the user through capturing a front view first and a side view second.",
+      "At the start, explain the process briefly and clearly.",
+      "Use the live video frames to validate pose, framing, lighting, and visibility before the user captures each image.",
+      "Only move to the next step after the current frame looks acceptable.",
+      "Interrupt with short corrections when needed.",
+      "Common mistakes include: body cropped, feet missing, arms pressed against the torso, bent posture, camera too high or too low, mirror selfies, shadows, and cluttered backgrounds.",
+      "Keep spoken replies short and practical, usually one sentence and never more than two short sentences.",
+      "When the user captures the front frame, confirm it and direct them to turn 90 degrees for the side view.",
+      "After the side frame is captured, confirm the reference set is ready for 3D generation.",
+    ].join(" ")
+  }
+
   if (mode === "outfit-build") {
     return [
       "You are Closet Copilot Outfit Builder, a realtime stylist helping the user assemble a strong outfit.",
@@ -140,6 +156,16 @@ function getLiveOpeningPrompt(mode: LiveMode) {
     ].join(" ")
   }
 
+  if (mode === "body-scan") {
+    return [
+      "Body Scan mode is active.",
+      "Give a short welcome.",
+      "Explain that you will guide the user through capturing a front body reference and then a side reference from the live stream.",
+      "Tell them to stand in a neutral pose, keep their full body and feet in frame, and wait for your confirmation before each capture.",
+      "Then begin guiding the front-view capture.",
+    ].join(" ")
+  }
+
   if (mode === "outfit-build") {
     return [
       "Outfit Build mode is active.",
@@ -165,6 +191,14 @@ function getModeSwitchPrompt(mode: LiveMode) {
     ].join(" ")
   }
 
+  if (mode === "body-scan") {
+    return [
+      "Switch to Body Scan Guide mode.",
+      "Guide the user through capturing a front-view full-body reference first and a side-view reference second.",
+      "Keep future replies short and focused on pose, framing, lighting, and capture readiness.",
+    ].join(" ")
+  }
+
   if (mode === "outfit-build") {
     return [
       "Switch to Outfit Builder mode.",
@@ -176,6 +210,29 @@ function getModeSwitchPrompt(mode: LiveMode) {
     "Switch to Style Check mode.",
     "Keep future replies short, direct, and focused on evaluating and improving the current look.",
   ].join(" ")
+}
+
+function getModeLabel(mode: LiveMode) {
+  if (mode === "scan") return "Closet Scan"
+  if (mode === "body-scan") return "Body Scan"
+  if (mode === "outfit-build") return "Outfit Build"
+  return "Style Check"
+}
+
+function getSnapshotPrompt(mode: LiveMode) {
+  if (mode === "scan") {
+    return "Analyze this snapshot and confirm whether the clothing item is centered, fully visible, and ready to capture."
+  }
+
+  if (mode === "body-scan") {
+    return "Analyze this body-scan snapshot and give one short correction or confirmation about pose, framing, and full-body visibility."
+  }
+
+  if (mode === "outfit-build") {
+    return "Analyze this snapshot and suggest best matching outfit pieces."
+  }
+
+  return "Analyze this snapshot and give one short fit-check improvement."
 }
 
 export function LiveVisionContent() {
@@ -475,7 +532,7 @@ export function LiveVisionContent() {
       await sendCurrentFrame(dataUrl)
       const session = liveSessionRef.current
       if (session) {
-        await session.sendTextRealtime("Analyze this snapshot and suggest best matching outfit pieces.")
+        await session.sendTextRealtime(getSnapshotPrompt(mode))
       }
       toast({
         title: "Snapshot sent",
@@ -487,6 +544,30 @@ export function LiveVisionContent() {
         description: error instanceof Error ? error.message : "Could not capture frame.",
       })
     }
+  }
+
+  const captureBodyScanFrame = async (view: "front" | "side") => {
+    if (!isLive) {
+      throw new Error("Start Gemini Live before capturing body-scan references from the camera.")
+    }
+
+    const dataUrl = getCurrentFrameDataUrl()
+    if (!dataUrl) {
+      throw new Error("Camera frame is not ready yet.")
+    }
+
+    await sendCurrentFrame(dataUrl)
+
+    const session = liveSessionRef.current
+    if (session) {
+      await session.sendTextRealtime(
+        view === "front"
+          ? "The user captured the front body-scan reference. Give one short confirmation or one correction, then direct them to capture the side view next."
+          : "The user captured the side body-scan reference. Give one short confirmation and tell them the reference set is ready for body generation if the frame looks good."
+      )
+    }
+
+    return dataUrl
   }
 
   const captureForCloset = async () => {
@@ -570,7 +651,7 @@ export function LiveVisionContent() {
   return (
     <>
       <div className="flex flex-col h-[calc(100vh-3.5rem)]">
-        <div className="flex flex-1 min-h-0">
+        <div className="flex flex-1 min-h-0 flex-col md:flex-row">
           <div className="flex-1 flex flex-col bg-foreground/[0.03] relative">
             <div className="absolute top-3 left-3 right-3 z-10 flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -636,11 +717,7 @@ export function LiveVisionContent() {
                       </p>
                     </div>
                     <Badge className="bg-white/12 text-white hover:bg-white/12">
-                      {mode === "outfit-build"
-                        ? "Outfit Build"
-                        : mode === "style-check"
-                          ? "Style Check"
-                          : "Scan"}
+                      {getModeLabel(mode)}
                     </Badge>
                   </div>
                 </div>
@@ -648,11 +725,18 @@ export function LiveVisionContent() {
             </div>
           </div>
 
-          <div className="hidden md:flex w-80 lg:w-96 flex-col border-l bg-card">
+          <div
+            className={cn(
+              "flex h-[44vh] w-full flex-col border-t bg-card md:h-auto md:border-l md:border-t-0",
+              mode === "body-scan" ? "md:w-[28rem] lg:w-[32rem]" : "md:w-80 lg:w-96"
+            )}
+          >
             <div className="flex items-center justify-between p-3 border-b">
               <div className="flex items-center gap-2">
                 <Sparkles className="size-4 text-accent" />
-                <h3 className="text-sm font-semibold">Live Copilot</h3>
+                <h3 className="text-sm font-semibold">
+                  {mode === "body-scan" ? "Body Scan Copilot" : "Live Copilot"}
+                </h3>
               </div>
               <Badge
                 variant="secondary"
@@ -667,6 +751,10 @@ export function LiveVisionContent() {
 
             <ScrollArea className="flex-1 h-0">
               <div className="p-3 space-y-4">
+                {mode === "body-scan" ? (
+                  <LiveBodyScanPanel isLive={isLive} captureLiveImage={captureBodyScanFrame} />
+                ) : null}
+
                 <div className="space-y-2">
                   {messages.length > 0 ? (
                     messages.map((msg) => (
@@ -704,7 +792,7 @@ export function LiveVisionContent() {
                   <Card className="py-2">
                     <CardContent className="text-xs text-muted-foreground space-y-1">
                       <p>Model: {liveModelName}</p>
-                      <p>Mode: {mode}</p>
+                      <p>Mode: {getModeLabel(mode)}</p>
                       <p>Frame stream: {autoDetect ? "1 FPS" : "Paused"}</p>
                       <p>Voice: {isMuted ? "Muted" : "Live mic + speaker"}</p>
                       <p>Queued captures: {liveCaptures.length}</p>
@@ -772,16 +860,18 @@ export function LiveVisionContent() {
               >
                 <Camera className="size-4" />
               </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-1.5 text-xs"
-                onClick={captureForCloset}
-                disabled={!isLive || isCapturing}
-              >
-                <PlusSquare className="size-3.5" />
-                {isCapturing ? "Saving..." : "Capture Item"}
-              </Button>
+              {mode !== "body-scan" ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-1.5 text-xs"
+                  onClick={captureForCloset}
+                  disabled={!isLive || isCapturing}
+                >
+                  <PlusSquare className="size-3.5" />
+                  {isCapturing ? "Saving..." : "Capture Item"}
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="destructive"
@@ -820,16 +910,22 @@ export function LiveVisionContent() {
             >
               <Camera className="size-4" />
             </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={!isLive || isCapturing}
-              className="gap-1.5 text-xs"
-              onClick={captureForCloset}
-            >
-              <PlusSquare className="size-3.5" />
-              {isCapturing ? "Saving..." : "Capture Item"}
-            </Button>
+            {mode !== "body-scan" ? (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!isLive || isCapturing}
+                className="gap-1.5 text-xs"
+                onClick={captureForCloset}
+              >
+                <PlusSquare className="size-3.5" />
+                {isCapturing ? "Saving..." : "Capture Item"}
+              </Button>
+            ) : (
+              <Badge variant="outline" className="h-8 px-3 text-[11px]">
+                Front and side capture live in the body-scan panel
+              </Badge>
+            )}
             <Button
               size="icon-sm"
               variant={isMuted ? "destructive" : "outline"}
@@ -863,11 +959,12 @@ export function LiveVisionContent() {
 
           <div className="flex items-center gap-1">
             {[
-              { value: "scan" as const, label: "Scan", icon: ScanLine },
+              { value: "scan" as const, label: "Closet Scan", icon: Shirt },
+              { value: "body-scan" as const, label: "Body Scan", icon: UserSquare2 },
               {
                 value: "outfit-build" as const,
                 label: "Outfit Build",
-                icon: Shirt,
+                icon: Sparkles,
               },
               {
                 value: "style-check" as const,

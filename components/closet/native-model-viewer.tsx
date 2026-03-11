@@ -6,6 +6,7 @@ import { Move3d } from "lucide-react"
 function proxiedAssetUrl(url?: string) {
   if (!url) return undefined
   if (url.startsWith("/")) return url
+  if (url.startsWith("data:") || url.startsWith("blob:")) return url
   return `/api/wardrobe/model/asset?url=${encodeURIComponent(url)}`
 }
 

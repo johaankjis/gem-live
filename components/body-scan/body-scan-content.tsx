@@ -1,0 +1,790 @@
+"use client"
+
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
+import {
+  AlertCircle,
+  Check,
+  ImagePlus,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  ScanLine,
+  Sparkles,
+  Upload,
+} from "lucide-react"
+import { NativeModelViewer } from "@/components/closet/native-model-viewer"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Progress } from "@/components/ui/progress"
+import { cn } from "@/lib/utils"
+import { toast } from "@/hooks/use-toast"
+
+type CaptureView = "front" | "side"
+
+type CaptureAsset = {
+  dataUrl: string
+  fileName: string
+}
+
+type BodyScanTaskPayload = {
+  error?: string
+  provider?: "fal"
+  taskId?: string
+  status?: string
+  modelUrl?: string
+  thumbnailUrl?: string
+  previewUrl?: string
+  metadata?: unknown
+  extraAssetUrls?: string[]
+}
+
+type BodyScanTaskStatus = "idle" | "queued" | "processing" | "ready" | "failed"
+
+type BodyScanTask = {
+  provider?: "fal"
+  taskId: string
+  status: BodyScanTaskStatus
+  modelUrl?: string
+  thumbnailUrl?: string
+  previewUrl?: string
+  metadata?: unknown
+  extraAssetUrls?: string[]
+  error?: string
+}
+
+const POLL_INTERVAL_MS = 4000
+const MAX_AUTO_POLL_DURATION_MINUTES = 12
+const POLL_LIMIT = Math.ceil((MAX_AUTO_POLL_DURATION_MINUTES * 60_000) / POLL_INTERVAL_MS)
+const CAPTURE_STORAGE_KEY = "body-scan:capture-assets"
+const TASK_STORAGE_KEY = "body-scan:task"
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result as string)
+    reader.onerror = () => reject(new Error("Failed to read selected image"))
+    reader.readAsDataURL(file)
+  })
+}
+
+function normalizeTaskStatus(status?: string): BodyScanTaskStatus {
+  const normalized = status?.trim().toLowerCase()
+  if (!normalized) return "processing"
+  if (["queued", "pending", "submitted", "in_queue"].includes(normalized)) return "queued"
+  if (["running", "processing", "in_progress", "executing"].includes(normalized)) return "processing"
+  if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
+  if (["failed", "error", "cancelled", "canceled"].includes(normalized)) return "failed"
+  return "processing"
+}
+
+function statusLabel(status: BodyScanTaskStatus) {
+  if (status === "idle") return "Not Started"
+  if (status === "queued") return "Queued"
+  if (status === "processing") return "Processing"
+  if (status === "ready") return "Ready"
+  return "Failed"
+}
+
+function statusBadgeVariant(status: BodyScanTaskStatus) {
+  if (status === "ready") return "default" as const
+  if (status === "failed") return "destructive" as const
+  return "secondary" as const
+}
+
+function getMetadataEntries(metadata: unknown) {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return []
+  }
+
+  return Object.entries(metadata)
+    .filter(([, value]) => ["string", "number", "boolean"].includes(typeof value))
+    .slice(0, 6)
+    .map(([key, value]) => ({
+      key,
+      value: String(value),
+    }))
+}
+
+function captureChecklist(captures: { front?: CaptureAsset; side?: CaptureAsset }) {
+  return Number(Boolean(captures.front)) + Number(Boolean(captures.side))
+}
+
+function CaptureCard({
+  view,
+  asset,
+  required,
+  busy,
+  onSelect,
+  onClear,
+}: {
+  view: CaptureView
+  asset?: CaptureAsset
+  required?: boolean
+  busy: boolean
+  onSelect: (view: CaptureView) => void
+  onClear: (view: CaptureView) => void
+}) {
+  const title = view === "front" ? "Front View" : "Side View"
+  const description =
+    view === "front"
+      ? "Stand straight, keep your full body in frame, and hold your arms slightly away from your sides."
+      : "Turn 90 degrees, keep both feet visible, and keep your posture neutral."
+
+  return (
+    <Card className={cn("overflow-hidden border-border/70", asset && "border-primary/40 shadow-sm")}>
+      <div className="relative aspect-[4/5] overflow-hidden bg-secondary/40">
+        {asset ? (
+          <img src={asset.dataUrl} alt={`${title} upload preview`} className="h-full w-full object-cover" />
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+            <div className="flex size-14 items-center justify-center rounded-2xl border border-dashed bg-background/80">
+              <ImagePlus className="size-6 text-muted-foreground" />
+            </div>
+            <div className="space-y-1">
+              <p className="font-medium">{title}</p>
+              <p className="text-sm text-muted-foreground">{description}</p>
+            </div>
+          </div>
+        )}
+
+        <div className="absolute left-3 top-3 flex items-center gap-2">
+          <Badge variant={asset ? "default" : "secondary"}>{asset ? "Captured" : "Waiting"}</Badge>
+          <Badge variant="outline">{required ? "Required" : "Recommended"}</Badge>
+        </div>
+      </div>
+
+      <CardContent className="space-y-4 py-4">
+        <div className="space-y-1">
+          <p className="font-medium">{title}</p>
+          <p className="text-sm text-muted-foreground">{description}</p>
+          {asset ? <p className="text-xs text-muted-foreground">{asset.fileName}</p> : null}
+        </div>
+        <div className="flex gap-2">
+          <Button type="button" className="flex-1 gap-1.5" onClick={() => onSelect(view)} disabled={busy}>
+            <Upload className="size-3.5" />
+            {asset ? "Replace" : "Upload"}
+          </Button>
+          {asset ? (
+            <Button type="button" variant="outline" onClick={() => onClear(view)} disabled={busy}>
+              Clear
+            </Button>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+export function BodyScanContent() {
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [pendingView, setPendingView] = useState<CaptureView>("front")
+  const [captures, setCaptures] = useState<{ front?: CaptureAsset; side?: CaptureAsset }>({})
+  const [isCaptureHydrated, setIsCaptureHydrated] = useState(false)
+  const [isTaskHydrated, setIsTaskHydrated] = useState(false)
+  const [isReadingImage, setIsReadingImage] = useState(false)
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [pollAttempt, setPollAttempt] = useState(0)
+  const [task, setTask] = useState<BodyScanTask | null>(null)
+
+  const completedCaptures = captureChecklist(captures)
+  const captureProgress = (completedCaptures / 2) * 100
+  const metadataEntries = useMemo(() => getMetadataEntries(task?.metadata), [task?.metadata])
+  const isTaskActive = task?.status === "queued" || task?.status === "processing"
+  const isBusy = isReadingImage || isSubmitting || isTaskActive
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(CAPTURE_STORAGE_KEY)
+      if (!raw) {
+        setIsCaptureHydrated(true)
+        return
+      }
+
+      const parsed = JSON.parse(raw) as { front?: CaptureAsset; side?: CaptureAsset }
+      const nextCaptures: { front?: CaptureAsset; side?: CaptureAsset } = {}
+
+      if (parsed.front?.dataUrl && parsed.front?.fileName) {
+        nextCaptures.front = parsed.front
+      }
+
+      if (parsed.side?.dataUrl && parsed.side?.fileName) {
+        nextCaptures.side = parsed.side
+      }
+
+      setCaptures(nextCaptures)
+    } catch {
+      window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
+    } finally {
+      setIsCaptureHydrated(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isCaptureHydrated) return
+
+    const hasCaptures = Boolean(captures.front || captures.side)
+    if (!hasCaptures) {
+      window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
+      return
+    }
+
+    window.localStorage.setItem(CAPTURE_STORAGE_KEY, JSON.stringify(captures))
+  }, [captures, isCaptureHydrated])
+
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(TASK_STORAGE_KEY)
+      if (!raw) {
+        setIsTaskHydrated(true)
+        return
+      }
+
+      const parsed = JSON.parse(raw) as BodyScanTask
+      if (!parsed?.taskId || typeof parsed.taskId !== "string") {
+        window.localStorage.removeItem(TASK_STORAGE_KEY)
+        setIsTaskHydrated(true)
+        return
+      }
+
+      setTask(parsed)
+      setPollAttempt(0)
+    } catch {
+      window.localStorage.removeItem(TASK_STORAGE_KEY)
+    } finally {
+      setIsTaskHydrated(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!isTaskHydrated) return
+
+    if (!task || task.taskId.startsWith("failed-")) {
+      window.localStorage.removeItem(TASK_STORAGE_KEY)
+      return
+    }
+
+    window.localStorage.setItem(TASK_STORAGE_KEY, JSON.stringify(task))
+  }, [isTaskHydrated, task])
+
+  useEffect(() => {
+    if (!task?.taskId || !isTaskActive) return
+
+    if (pollAttempt >= POLL_LIMIT) {
+      setTask((current) =>
+        current && (current.status === "queued" || current.status === "processing")
+          ? {
+              ...current,
+              status: "failed",
+              error: `Generation is taking longer than expected (over ${MAX_AUTO_POLL_DURATION_MINUTES} minutes). Refresh to keep checking status.`,
+            }
+          : current
+      )
+      return
+    }
+
+    const timeoutId = window.setTimeout(async () => {
+      try {
+        const response = await fetch(`/api/body-scan/model?taskId=${encodeURIComponent(task.taskId)}`, {
+          cache: "no-store",
+        })
+        const payload = (await response.json()) as BodyScanTaskPayload
+
+        if (!response.ok) {
+          throw new Error(payload.error ?? "Could not refresh the body scan status.")
+        }
+
+        const nextStatus = normalizeTaskStatus(payload.status)
+        setTask((current) =>
+          current
+            ? {
+                ...current,
+                provider: payload.provider ?? current.provider,
+                status: nextStatus,
+                modelUrl: payload.modelUrl,
+                thumbnailUrl: payload.thumbnailUrl,
+                previewUrl: payload.previewUrl,
+                metadata: payload.metadata,
+                extraAssetUrls: payload.extraAssetUrls,
+                error: payload.error,
+              }
+            : current
+        )
+
+        if (nextStatus === "ready") {
+          toast({
+            title: "Body model ready",
+            description: "Your first-pass 3D body reconstruction is available below.",
+          })
+          return
+        }
+
+        if (nextStatus === "failed") {
+          return
+        }
+
+        setPollAttempt((current) => current + 1)
+      } catch (error) {
+        setTask((current) =>
+          current
+            ? {
+                ...current,
+                status: "failed",
+                error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
+              }
+            : current
+        )
+      }
+    }, POLL_INTERVAL_MS)
+
+    return () => window.clearTimeout(timeoutId)
+  }, [isTaskActive, pollAttempt, task?.taskId])
+
+  const openFilePicker = (view: CaptureView) => {
+    if (isBusy) return
+    setPendingView(view)
+    fileInputRef.current?.click()
+  }
+
+  const handleFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ""
+    if (!file) return
+
+    try {
+      setIsReadingImage(true)
+      const dataUrl = await fileToDataUrl(file)
+      setCaptures((current) => ({
+        ...current,
+        [pendingView]: {
+          dataUrl,
+          fileName: file.name,
+        },
+      }))
+      setTask(null)
+      setPollAttempt(0)
+    } catch (error) {
+      toast({
+        title: "Upload failed",
+        description: error instanceof Error ? error.message : "Could not read the selected image.",
+      })
+    } finally {
+      setIsReadingImage(false)
+    }
+  }
+
+  const clearCapture = (view: CaptureView) => {
+    setCaptures((current) => ({ ...current, [view]: undefined }))
+    setTask(null)
+    setPollAttempt(0)
+  }
+
+  const resetFlow = () => {
+    if (isBusy) return
+    setCaptures({})
+    setTask(null)
+    setPollAttempt(0)
+  }
+
+  const submitBodyScan = async () => {
+    if (!captures.front) {
+      toast({
+        title: "Front photo required",
+        description: "Upload a front-view reference before generating the body model.",
+      })
+      return
+    }
+
+    try {
+      setIsSubmitting(true)
+      setPollAttempt(0)
+
+      const response = await fetch("/api/body-scan/model", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          imageUrl: captures.front.dataUrl,
+          include3dKeypoints: true,
+          exportMeshes: true,
+        }),
+      })
+
+      const payload = (await response.json()) as BodyScanTaskPayload
+      if (!response.ok || !payload.taskId) {
+        throw new Error(payload.error ?? "Could not start the body scan job.")
+      }
+
+      setTask({
+        provider: payload.provider ?? "fal",
+        taskId: payload.taskId,
+        status: normalizeTaskStatus(payload.status),
+      })
+
+      toast({
+        title: captures.side ? "Body scan started" : "Front-view scan started",
+        description: captures.side
+          ? "Front and side references are locked in for this scan session."
+          : "The current provider will generate from the front photo while you can still add a side view for review.",
+      })
+    } catch (error) {
+      setTask({
+        taskId: `failed-${Date.now()}`,
+        status: "failed",
+        error: error instanceof Error ? error.message : "Failed to start the body scan job.",
+      })
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const refreshTask = async () => {
+    if (!task?.taskId || task.status === "ready" || task.taskId.startsWith("failed-")) return
+
+    try {
+      const response = await fetch(`/api/body-scan/model?taskId=${encodeURIComponent(task.taskId)}`, {
+        cache: "no-store",
+      })
+      const payload = (await response.json()) as BodyScanTaskPayload
+      if (!response.ok) {
+        throw new Error(payload.error ?? "Could not refresh the body scan status.")
+      }
+
+      setTask((current) =>
+        current
+          ? {
+              ...current,
+              provider: payload.provider ?? current.provider,
+              status: normalizeTaskStatus(payload.status),
+              modelUrl: payload.modelUrl,
+              thumbnailUrl: payload.thumbnailUrl,
+              previewUrl: payload.previewUrl,
+              metadata: payload.metadata,
+              extraAssetUrls: payload.extraAssetUrls,
+              error: payload.error,
+            }
+          : current
+      )
+      setPollAttempt((current) => current + 1)
+    } catch (error) {
+      setTask((current) =>
+        current
+          ? {
+              ...current,
+              status: "failed",
+              error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
+            }
+          : current
+      )
+    }
+  }
+
+  return (
+    <div className="space-y-6 p-4 md:p-6 lg:p-8">
+      <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileSelected} />
+
+      <section className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+        <Card className="overflow-hidden border-none bg-[linear-gradient(135deg,rgba(228,197,142,0.24),rgba(255,248,235,0.98)_46%,rgba(184,214,196,0.22))] shadow-sm">
+          <CardContent className="grid gap-8 px-6 py-7 lg:grid-cols-[1fr_260px] lg:px-8">
+            <div className="space-y-5">
+              <Badge variant="outline" className="border-black/10 bg-white/70 text-foreground">
+                Guided body capture
+              </Badge>
+              <div className="space-y-3">
+                <h1 className="max-w-2xl text-3xl font-semibold tracking-tight text-balance">
+                  Capture a clean front and side photo set before you generate the body model.
+                </h1>
+                <p className="max-w-xl text-sm leading-6 text-muted-foreground">
+                  This flow is tuned for full-body uploads in a neutral pose. The current fal backend generates from
+                  the front image, while the side image stays in the review set for quality checks and future
+                  multi-view providers.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Badge variant="secondary">Neutral pose</Badge>
+                <Badge variant="secondary">Feet visible</Badge>
+                <Badge variant="secondary">Arms slightly out</Badge>
+                <Badge variant="secondary">Plain background preferred</Badge>
+              </div>
+            </div>
+
+            <div className="rounded-3xl border border-black/10 bg-white/80 p-5 backdrop-blur">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-medium uppercase tracking-[0.24em] text-muted-foreground">Capture Set</p>
+                  <p className="mt-1 text-2xl font-semibold">{completedCaptures}/2</p>
+                </div>
+                <div className="flex size-12 items-center justify-center rounded-2xl bg-secondary">
+                  {isBusy ? <Loader2 className="size-5 animate-spin" /> : <ScanLine className="size-5" />}
+                </div>
+              </div>
+              <Progress value={captureProgress} className="mb-4 h-2.5" />
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <div className="flex items-center justify-between">
+                  <span>Front view uploaded</span>
+                  {captures.front ? <Check className="size-4 text-primary" /> : <span>Required</span>}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Side view uploaded</span>
+                  {captures.side ? <Check className="size-4 text-primary" /> : <span>Recommended</span>}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Generation ready</span>
+                  {captures.front ? <Check className="size-4 text-primary" /> : <span>Waiting</span>}
+                </div>
+              </div>
+              <div className="mt-5 flex gap-2">
+                <Button type="button" className="flex-1 gap-1.5" onClick={submitBodyScan} disabled={!captures.front || isBusy}>
+                  {isSubmitting ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
+                  Generate 3D Body
+                </Button>
+                <Button type="button" variant="outline" onClick={resetFlow} disabled={isBusy}>
+                  <RotateCcw className="size-3.5" />
+                </Button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-border/70">
+          <CardHeader className="pb-3">
+            <CardTitle>Pose Notes</CardTitle>
+            <CardDescription>Small capture mistakes matter more here than in the garment flow.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4 text-sm text-muted-foreground">
+            <div className="rounded-2xl bg-secondary/50 p-4">
+              <p className="font-medium text-foreground">What works</p>
+              <p className="mt-1">Fitted clothing, even lighting, camera at torso height, and a plain wall behind you.</p>
+            </div>
+            <div className="rounded-2xl bg-secondary/50 p-4">
+              <p className="font-medium text-foreground">What breaks reconstructions</p>
+              <p className="mt-1">Mirror selfies, bent elbows hiding the waistline, cropped shoes, and strong shadows.</p>
+            </div>
+            <Alert>
+              <AlertCircle />
+              <AlertTitle>Current backend limitation</AlertTitle>
+              <AlertDescription>
+                The initial `/api/body-scan/model` integration submits the front image to fal. The side photo is still
+                collected in the UI so this page is ready for a later multi-view provider.
+              </AlertDescription>
+            </Alert>
+          </CardContent>
+        </Card>
+      </section>
+
+      <section className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
+        <div className="grid gap-6 md:grid-cols-2">
+          <CaptureCard
+            view="front"
+            asset={captures.front}
+            required
+            busy={isBusy}
+            onSelect={openFilePicker}
+            onClear={clearCapture}
+          />
+          <CaptureCard
+            view="side"
+            asset={captures.side}
+            busy={isBusy}
+            onSelect={openFilePicker}
+            onClear={clearCapture}
+          />
+        </div>
+
+        <Card className="border-border/70">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <CardTitle>Scan Status</CardTitle>
+                <CardDescription>Job polling is automatic while the scan is running.</CardDescription>
+              </div>
+              <Badge variant={statusBadgeVariant(task?.status ?? "idle")}>{statusLabel(task?.status ?? "idle")}</Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="rounded-2xl border bg-secondary/30 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">Reference set</p>
+                  <p className="text-sm text-muted-foreground">
+                    {captures.front
+                      ? captures.side
+                        ? "Front and side references are loaded."
+                        : "Front reference is ready. Add a side view for a fuller review set."
+                      : "Upload the front reference to unlock generation."}
+                  </p>
+                </div>
+                <div className="flex size-10 items-center justify-center rounded-2xl bg-background">
+                  {isTaskActive ? (
+                    <Loader2 className="size-4 animate-spin text-muted-foreground" />
+                  ) : (
+                    <ScanLine className="size-4 text-muted-foreground" />
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {task?.taskId ? (
+              <div className="space-y-3 rounded-2xl border p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium">Request ID</p>
+                    <p className="text-xs text-muted-foreground break-all">{task.taskId}</p>
+                  </div>
+                  {task.status !== "ready" && !task.taskId.startsWith("failed-") ? (
+                    <Button type="button" variant="outline" size="sm" className="gap-1.5" onClick={refreshTask}>
+                      <RefreshCw className="size-3.5" />
+                      Refresh
+                    </Button>
+                  ) : null}
+                </div>
+
+                {task.error ? (
+                  <Alert variant="destructive">
+                    <AlertCircle />
+                    <AlertTitle>Generation issue</AlertTitle>
+                    <AlertDescription>{task.error}</AlertDescription>
+                  </Alert>
+                ) : null}
+
+                <div className="space-y-2 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Front image</span>
+                    <span>{captures.front ? "Ready" : "Missing"}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Provider</span>
+                    <span>{task.provider?.toUpperCase() ?? "Pending"}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Side image</span>
+                    <span>{captures.side ? "Ready" : "Not added"}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Mesh export</span>
+                    <span>{task.status === "ready" && task.extraAssetUrls?.length ? "Available" : "Pending"}</span>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed p-6 text-center text-sm text-muted-foreground">
+                Upload the front view first, then start the scan. Results will appear here.
+              </div>
+            )}
+
+            {metadataEntries.length ? (
+              <div className="rounded-2xl border p-4">
+                <p className="mb-3 text-sm font-medium">Metadata</p>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {metadataEntries.map((entry) => (
+                    <div key={entry.key} className="rounded-xl bg-secondary/40 px-3 py-2">
+                      <p className="text-[11px] uppercase tracking-[0.16em] text-muted-foreground">{entry.key}</p>
+                      <p className="mt-1 text-sm font-medium">{entry.value}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+          </CardContent>
+        </Card>
+      </section>
+
+      <section className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
+        <Card className="overflow-hidden border-border/70">
+          <CardHeader className="pb-3">
+            <CardTitle>3D Preview</CardTitle>
+            <CardDescription>Interactive preview of the generated body model.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="aspect-square overflow-hidden rounded-3xl bg-secondary/40">
+              {task?.status === "ready" && task.modelUrl ? (
+                <NativeModelViewer
+                  src={task.modelUrl}
+                  alt="Generated body model"
+                  poster={task.thumbnailUrl ?? captures.front?.dataUrl}
+                  className="relative h-full w-full"
+                />
+              ) : captures.front ? (
+                <img src={captures.front.dataUrl} alt="Front capture preview" className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground">
+                  <div className="flex size-16 items-center justify-center rounded-2xl border border-dashed">
+                    <ScanLine className="size-7" />
+                  </div>
+                  <p className="font-medium text-foreground">No model yet</p>
+                  <p className="max-w-sm text-sm">
+                    Capture the reference photos and start generation to see the interactive body model here.
+                  </p>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border-border/70">
+          <CardHeader className="pb-3">
+            <CardTitle>Outputs</CardTitle>
+            <CardDescription>Primary body asset plus any extra mesh files returned by the provider.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {captures.front ? (
+                <div className="overflow-hidden rounded-2xl border bg-card">
+                  <img src={captures.front.dataUrl} alt="Front reference" className="aspect-[4/5] w-full object-cover" />
+                  <div className="p-3">
+                    <p className="text-sm font-medium">Front reference</p>
+                    <p className="text-xs text-muted-foreground">{captures.front.fileName}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {captures.side ? (
+                <div className="overflow-hidden rounded-2xl border bg-card">
+                  <img src={captures.side.dataUrl} alt="Side reference" className="aspect-[4/5] w-full object-cover" />
+                  <div className="p-3">
+                    <p className="text-sm font-medium">Side reference</p>
+                    <p className="text-xs text-muted-foreground">{captures.side.fileName}</p>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            {task?.status === "ready" ? (
+              <div className="space-y-3 rounded-2xl border p-4">
+                {task.modelUrl ? (
+                  <a
+                    href={task.modelUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center justify-between rounded-xl bg-secondary/40 px-4 py-3 text-sm font-medium"
+                  >
+                    <span>Open GLB model</span>
+                    <span className="text-muted-foreground">Download</span>
+                  </a>
+                ) : null}
+                {task.extraAssetUrls?.map((assetUrl, index) => (
+                  <a
+                    key={assetUrl}
+                    href={assetUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center justify-between rounded-xl bg-secondary/40 px-4 py-3 text-sm font-medium"
+                  >
+                    <span>Mesh asset {index + 1}</span>
+                    <span className="text-muted-foreground">Download</span>
+                  </a>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-2xl border border-dashed p-6 text-sm text-muted-foreground">
+                Model files will appear here after the job finishes.
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </section>
+    </div>
+  )
+}
