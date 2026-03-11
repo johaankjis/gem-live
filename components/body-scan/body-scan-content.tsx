@@ -13,6 +13,7 @@ import {
   Upload,
 } from "lucide-react"
 import { NativeModelViewer } from "@/components/closet/native-model-viewer"
+import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -22,10 +23,18 @@ import { cn } from "@/lib/utils"
 import { toast } from "@/hooks/use-toast"
 
 type CaptureView = "front" | "side"
+type UploadSlot = CaptureView | "render" | "face"
 
 type CaptureAsset = {
   dataUrl: string
   fileName: string
+}
+
+type BodyScanCaptures = {
+  front?: CaptureAsset
+  side?: CaptureAsset
+  render?: CaptureAsset
+  face?: CaptureAsset
 }
 
 type BodyScanTaskPayload = {
@@ -54,11 +63,24 @@ type BodyScanTask = {
   error?: string
 }
 
+type FaceBakeState = {
+  status: "idle" | "processing" | "ready" | "failed"
+  requestKey?: string
+  modelUrl?: string
+  error?: string
+}
+
 const POLL_INTERVAL_MS = 4000
 const MAX_AUTO_POLL_DURATION_MINUTES = 12
 const POLL_LIMIT = Math.ceil((MAX_AUTO_POLL_DURATION_MINUTES * 60_000) / POLL_INTERVAL_MS)
 const CAPTURE_STORAGE_KEY = "body-scan:capture-assets"
 const TASK_STORAGE_KEY = "body-scan:task"
+
+function revokeObjectUrl(url?: string) {
+  if (url?.startsWith("blob:")) {
+    URL.revokeObjectURL(url)
+  }
+}
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -77,6 +99,10 @@ function normalizeTaskStatus(status?: string): BodyScanTaskStatus {
   if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
   if (["failed", "error", "cancelled", "canceled"].includes(normalized)) return "failed"
   return "processing"
+}
+
+function shouldResetGeneratedModel(slot: UploadSlot) {
+  return slot !== "face"
 }
 
 function statusLabel(status: BodyScanTaskStatus) {
@@ -107,30 +133,58 @@ function getMetadataEntries(metadata: unknown) {
     }))
 }
 
-function captureChecklist(captures: { front?: CaptureAsset; side?: CaptureAsset }) {
+function captureChecklist(captures: BodyScanCaptures) {
   return Number(Boolean(captures.front)) + Number(Boolean(captures.side))
+}
+
+function getCaptureCopy(view: UploadSlot) {
+  if (view === "front") {
+    return {
+      title: "Front View",
+      description: "Stand straight, keep your full body in frame, and hold your arms slightly away from your sides.",
+      requirementLabel: "Required",
+    }
+  }
+
+  if (view === "side") {
+    return {
+      title: "Side View",
+      description: "Turn 90 degrees, keep both feet visible, and keep your posture neutral.",
+      requirementLabel: "Recommended",
+    }
+  }
+
+  if (view === "render") {
+    return {
+      title: "Render Photo",
+      description:
+        "Optional. Upload a clean full-body photo that best represents your look. If present, this image becomes the 3D render source.",
+      requirementLabel: "Optional",
+    }
+  }
+
+  return {
+    title: "Face Photo",
+    description:
+      "Optional. Upload a straight-on headshot. It will be pinned onto the 3D avatar in the app preview for a more personal try-on view.",
+    requirementLabel: "Optional",
+  }
 }
 
 function CaptureCard({
   view,
   asset,
-  required,
   busy,
   onSelect,
   onClear,
 }: {
-  view: CaptureView
+  view: UploadSlot
   asset?: CaptureAsset
-  required?: boolean
   busy: boolean
-  onSelect: (view: CaptureView) => void
-  onClear: (view: CaptureView) => void
+  onSelect: (view: UploadSlot) => void
+  onClear: (view: UploadSlot) => void
 }) {
-  const title = view === "front" ? "Front View" : "Side View"
-  const description =
-    view === "front"
-      ? "Stand straight, keep your full body in frame, and hold your arms slightly away from your sides."
-      : "Turn 90 degrees, keep both feet visible, and keep your posture neutral."
+  const { title, description, requirementLabel } = getCaptureCopy(view)
 
   return (
     <Card className={cn("overflow-hidden border-border/70", asset && "border-primary/40 shadow-sm")}>
@@ -151,7 +205,7 @@ function CaptureCard({
 
         <div className="absolute left-3 top-3 flex items-center gap-2">
           <Badge variant={asset ? "default" : "secondary"}>{asset ? "Captured" : "Waiting"}</Badge>
-          <Badge variant="outline">{required ? "Required" : "Recommended"}</Badge>
+          <Badge variant="outline">{requirementLabel}</Badge>
         </div>
       </div>
 
@@ -179,20 +233,29 @@ function CaptureCard({
 
 export function BodyScanContent() {
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [pendingView, setPendingView] = useState<CaptureView>("front")
-  const [captures, setCaptures] = useState<{ front?: CaptureAsset; side?: CaptureAsset }>({})
+  const lastFaceBakeKeyRef = useRef<string | null>(null)
+  const [pendingUploadSlot, setPendingUploadSlot] = useState<UploadSlot>("front")
+  const [captures, setCaptures] = useState<BodyScanCaptures>({})
   const [isCaptureHydrated, setIsCaptureHydrated] = useState(false)
   const [isTaskHydrated, setIsTaskHydrated] = useState(false)
   const [isReadingImage, setIsReadingImage] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pollAttempt, setPollAttempt] = useState(0)
   const [task, setTask] = useState<BodyScanTask | null>(null)
+  const [faceBake, setFaceBake] = useState<FaceBakeState>({ status: "idle" })
 
   const completedCaptures = captureChecklist(captures)
   const captureProgress = (completedCaptures / 2) * 100
   const metadataEntries = useMemo(() => getMetadataEntries(task?.metadata), [task?.metadata])
   const isTaskActive = task?.status === "queued" || task?.status === "processing"
   const isBusy = isReadingImage || isSubmitting || isTaskActive
+  const generationPreviewAsset = captures.render ?? captures.front
+  const generationSourceLabel = captures.render ? "Render photo" : "Front reference"
+  const faceBakeRequestKey =
+    task?.status === "ready" && task.modelUrl && captures.face?.dataUrl
+      ? `${task.taskId}:${captures.face.dataUrl}`
+      : null
+  const resolvedModelUrl = faceBake.status === "ready" && faceBake.modelUrl ? faceBake.modelUrl : task?.modelUrl
 
   useEffect(() => {
     try {
@@ -202,8 +265,8 @@ export function BodyScanContent() {
         return
       }
 
-      const parsed = JSON.parse(raw) as { front?: CaptureAsset; side?: CaptureAsset }
-      const nextCaptures: { front?: CaptureAsset; side?: CaptureAsset } = {}
+      const parsed = JSON.parse(raw) as BodyScanCaptures
+      const nextCaptures: BodyScanCaptures = {}
 
       if (parsed.front?.dataUrl && parsed.front?.fileName) {
         nextCaptures.front = parsed.front
@@ -211,6 +274,14 @@ export function BodyScanContent() {
 
       if (parsed.side?.dataUrl && parsed.side?.fileName) {
         nextCaptures.side = parsed.side
+      }
+
+      if (parsed.render?.dataUrl && parsed.render?.fileName) {
+        nextCaptures.render = parsed.render
+      }
+
+      if (parsed.face?.dataUrl && parsed.face?.fileName) {
+        nextCaptures.face = parsed.face
       }
 
       setCaptures(nextCaptures)
@@ -224,7 +295,7 @@ export function BodyScanContent() {
   useEffect(() => {
     if (!isCaptureHydrated) return
 
-    const hasCaptures = Boolean(captures.front || captures.side)
+    const hasCaptures = Boolean(captures.front || captures.side || captures.render || captures.face)
     if (!hasCaptures) {
       window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
       return
@@ -314,8 +385,8 @@ export function BodyScanContent() {
 
         if (nextStatus === "ready") {
           toast({
-            title: "Body model ready",
-            description: "Your first-pass 3D body reconstruction is available below.",
+            title: "3D avatar ready",
+            description: "Your generated 3D body render is available below.",
           })
           return
         }
@@ -341,9 +412,84 @@ export function BodyScanContent() {
     return () => window.clearTimeout(timeoutId)
   }, [isTaskActive, pollAttempt, task?.taskId])
 
-  const openFilePicker = (view: CaptureView) => {
+  useEffect(() => {
+    return () => {
+      revokeObjectUrl(faceBake.modelUrl)
+    }
+  }, [faceBake.modelUrl])
+
+  useEffect(() => {
+    if (!faceBakeRequestKey || !task?.modelUrl || !captures.face?.dataUrl) {
+      lastFaceBakeKeyRef.current = null
+      setFaceBake((current) => {
+        if (current.status === "idle" && !current.modelUrl && !current.error) {
+          return current
+        }
+
+        revokeObjectUrl(current.modelUrl)
+        return { status: "idle" }
+      })
+      return
+    }
+
+    if (lastFaceBakeKeyRef.current === faceBakeRequestKey) {
+      return
+    }
+
+    lastFaceBakeKeyRef.current = faceBakeRequestKey
+    let cancelled = false
+
+    setFaceBake((current) => {
+      revokeObjectUrl(current.modelUrl)
+      return {
+        status: "processing",
+        requestKey: faceBakeRequestKey,
+      }
+    })
+
+    void (async () => {
+      try {
+        const bakedModelBlob = await requestFaceBakedBodyModel({
+          modelUrl: task.modelUrl!,
+          faceImageDataUrl: captures.face!.dataUrl,
+        })
+
+        if (cancelled) return
+
+        const bakedModelUrl = URL.createObjectURL(bakedModelBlob)
+        setFaceBake((current) => {
+          revokeObjectUrl(current.modelUrl)
+          return {
+            status: "ready",
+            requestKey: faceBakeRequestKey,
+            modelUrl: bakedModelUrl,
+          }
+        })
+
+        toast({
+          title: "Face-textured GLB ready",
+          description: "Your derived body model now includes the baked face texture.",
+        })
+      } catch (error) {
+        if (cancelled) return
+
+        setFaceBake((current) => ({
+          status: "failed",
+          requestKey: faceBakeRequestKey,
+          error: error instanceof Error ? error.message : "Could not bake the face texture onto the model.",
+          modelUrl: current.modelUrl,
+        }))
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [captures.face?.dataUrl, faceBakeRequestKey, task?.modelUrl])
+
+  const openFilePicker = (view: UploadSlot) => {
     if (isBusy) return
-    setPendingView(view)
+    setPendingUploadSlot(view)
     fileInputRef.current?.click()
   }
 
@@ -355,15 +501,18 @@ export function BodyScanContent() {
     try {
       setIsReadingImage(true)
       const dataUrl = await fileToDataUrl(file)
+      const shouldResetTask = shouldResetGeneratedModel(pendingUploadSlot)
       setCaptures((current) => ({
         ...current,
-        [pendingView]: {
+        [pendingUploadSlot]: {
           dataUrl,
           fileName: file.name,
         },
       }))
-      setTask(null)
-      setPollAttempt(0)
+      if (shouldResetTask) {
+        setTask(null)
+        setPollAttempt(0)
+      }
     } catch (error) {
       toast({
         title: "Upload failed",
@@ -374,10 +523,12 @@ export function BodyScanContent() {
     }
   }
 
-  const clearCapture = (view: CaptureView) => {
+  const clearCapture = (view: UploadSlot) => {
     setCaptures((current) => ({ ...current, [view]: undefined }))
-    setTask(null)
-    setPollAttempt(0)
+    if (shouldResetGeneratedModel(view)) {
+      setTask(null)
+      setPollAttempt(0)
+    }
   }
 
   const resetFlow = () => {
@@ -407,6 +558,7 @@ export function BodyScanContent() {
         },
         body: JSON.stringify({
           imageUrl: captures.front.dataUrl,
+          renderImageUrl: captures.render?.dataUrl,
           include3dKeypoints: true,
           exportMeshes: true,
         }),
@@ -424,10 +576,12 @@ export function BodyScanContent() {
       })
 
       toast({
-        title: captures.side ? "Body scan started" : "Front-view scan started",
-        description: captures.side
-          ? "Front and side references are locked in for this scan session."
-          : "The current provider will generate from the front photo while you can still add a side view for review.",
+        title: captures.render ? "Avatar render started" : captures.side ? "Body scan started" : "Front-view scan started",
+        description: captures.render
+          ? "Your render photo will drive the 3D avatar while the front and side uploads stay attached to the scan."
+          : captures.side
+            ? "Front and side references are locked in for this scan session."
+            : "The current provider will generate from the front photo while you can still add a side view for review.",
       })
     } catch (error) {
       setTask({
@@ -494,12 +648,12 @@ export function BodyScanContent() {
               </Badge>
               <div className="space-y-3">
                 <h1 className="max-w-2xl text-3xl font-semibold tracking-tight text-balance">
-                  Capture a clean front and side photo set before you generate the body model.
+                  Capture your scan references, then add a render photo when you want a more recognizable 3D avatar.
                 </h1>
                 <p className="max-w-xl text-sm leading-6 text-muted-foreground">
-                  This flow is tuned for full-body uploads in a neutral pose. The current fal backend generates from
-                  the front image, while the side image stays in the review set for quality checks and future
-                  multi-view providers.
+                  Use front and side photos to anchor the scan session, then optionally upload a stronger full-body
+                  photo that will drive the final 3D render inside the app. The current fal backend still generates
+                  from one source image at a time.
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
@@ -531,6 +685,14 @@ export function BodyScanContent() {
                   {captures.side ? <Check className="size-4 text-primary" /> : <span>Recommended</span>}
                 </div>
                 <div className="flex items-center justify-between">
+                  <span>Render photo uploaded</span>
+                  {captures.render ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
+                </div>
+                <div className="flex items-center justify-between">
+                  <span>Face photo uploaded</span>
+                  {captures.face ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
+                </div>
+                <div className="flex items-center justify-between">
                   <span>Generation ready</span>
                   {captures.front ? <Check className="size-4 text-primary" /> : <span>Waiting</span>}
                 </div>
@@ -538,7 +700,7 @@ export function BodyScanContent() {
               <div className="mt-5 flex gap-2">
                 <Button type="button" className="flex-1 gap-1.5" onClick={submitBodyScan} disabled={!captures.front || isBusy}>
                   {isSubmitting ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-                  Generate 3D Body
+                  Generate 3D Avatar
                 </Button>
                 <Button type="button" variant="outline" onClick={resetFlow} disabled={isBusy}>
                   <RotateCcw className="size-3.5" />
@@ -566,8 +728,8 @@ export function BodyScanContent() {
               <AlertCircle />
               <AlertTitle>Current backend limitation</AlertTitle>
               <AlertDescription>
-                The initial `/api/body-scan/model` integration submits the front image to fal. The side photo is still
-                collected in the UI so this page is ready for a later multi-view provider.
+                fal still accepts a single generation image. Front and side photos remain the scan reference set, while
+                the optional render photo can override the front image as the source used for the 3D avatar.
               </AlertDescription>
             </Alert>
           </CardContent>
@@ -575,11 +737,10 @@ export function BodyScanContent() {
       </section>
 
       <section className="grid gap-6 xl:grid-cols-[1.15fr_0.85fr]">
-        <div className="grid gap-6 md:grid-cols-2">
+        <div className="grid gap-6 md:grid-cols-2 xl:grid-cols-4">
           <CaptureCard
             view="front"
             asset={captures.front}
-            required
             busy={isBusy}
             onSelect={openFilePicker}
             onClear={clearCapture}
@@ -587,6 +748,20 @@ export function BodyScanContent() {
           <CaptureCard
             view="side"
             asset={captures.side}
+            busy={isBusy}
+            onSelect={openFilePicker}
+            onClear={clearCapture}
+          />
+          <CaptureCard
+            view="render"
+            asset={captures.render}
+            busy={isBusy}
+            onSelect={openFilePicker}
+            onClear={clearCapture}
+          />
+          <CaptureCard
+            view="face"
+            asset={captures.face}
             busy={isBusy}
             onSelect={openFilePicker}
             onClear={clearCapture}
@@ -610,11 +785,16 @@ export function BodyScanContent() {
                   <p className="text-sm font-medium">Reference set</p>
                   <p className="text-sm text-muted-foreground">
                     {captures.front
-                      ? captures.side
-                        ? "Front and side references are loaded."
-                        : "Front reference is ready. Add a side view for a fuller review set."
+                      ? captures.render
+                        ? "Scan references are loaded and a dedicated render photo is ready."
+                        : captures.side
+                          ? "Front and side references are loaded."
+                          : "Front reference is ready. Add a side view or a render photo for a fuller result."
                       : "Upload the front reference to unlock generation."}
                   </p>
+                  {captures.face ? (
+                    <p className="text-xs text-muted-foreground">Face source is ready for the derived GLB bake.</p>
+                  ) : null}
                 </div>
                 <div className="flex size-10 items-center justify-center rounded-2xl bg-background">
                   {isTaskActive ? (
@@ -663,6 +843,32 @@ export function BodyScanContent() {
                     <span>{captures.side ? "Ready" : "Not added"}</span>
                   </div>
                   <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Render photo</span>
+                    <span>{captures.render ? "Ready" : "Using front image"}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Face source</span>
+                    <span>{captures.face ? "Source ready" : "Not added"}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Face bake</span>
+                    <span>
+                      {faceBake.status === "processing"
+                        ? "Baking"
+                        : faceBake.status === "ready"
+                          ? "Derived GLB ready"
+                          : faceBake.status === "failed"
+                            ? "Failed"
+                            : captures.face
+                              ? "Waiting for model"
+                              : "Not requested"}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">Render source</span>
+                    <span>{generationSourceLabel}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
                     <span className="text-muted-foreground">Mesh export</span>
                     <span>{task.status === "ready" && task.extraAssetUrls?.length ? "Available" : "Pending"}</span>
                   </div>
@@ -695,19 +901,23 @@ export function BodyScanContent() {
         <Card className="overflow-hidden border-border/70">
           <CardHeader className="pb-3">
             <CardTitle>3D Preview</CardTitle>
-            <CardDescription>Interactive preview of the generated body model.</CardDescription>
+            <CardDescription>Interactive preview of the generated 3D avatar.</CardDescription>
           </CardHeader>
           <CardContent>
             <div className="aspect-square overflow-hidden rounded-3xl bg-secondary/40">
-              {task?.status === "ready" && task.modelUrl ? (
+              {task?.status === "ready" && resolvedModelUrl ? (
                 <NativeModelViewer
-                  src={task.modelUrl}
-                  alt="Generated body model"
-                  poster={task.thumbnailUrl ?? captures.front?.dataUrl}
+                  src={resolvedModelUrl}
+                  alt="Generated 3D avatar"
+                  poster={task.thumbnailUrl ?? generationPreviewAsset?.dataUrl}
                   className="relative h-full w-full"
                 />
-              ) : captures.front ? (
-                <img src={captures.front.dataUrl} alt="Front capture preview" className="h-full w-full object-cover" />
+              ) : generationPreviewAsset ? (
+                <img
+                  src={generationPreviewAsset.dataUrl}
+                  alt={`${generationSourceLabel} preview`}
+                  className="h-full w-full object-cover"
+                />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground">
                   <div className="flex size-16 items-center justify-center rounded-2xl border border-dashed">
@@ -715,21 +925,32 @@ export function BodyScanContent() {
                   </div>
                   <p className="font-medium text-foreground">No model yet</p>
                   <p className="max-w-sm text-sm">
-                    Capture the reference photos and start generation to see the interactive body model here.
+                    Capture the references, optionally add a render photo, and start generation to see the avatar here.
                   </p>
                 </div>
               )}
             </div>
+            <p className="mt-3 text-xs text-muted-foreground">
+              {captures.face
+                ? faceBake.status === "processing"
+                  ? "Baking a derived GLB with the uploaded face texture onto the head region."
+                  : faceBake.status === "ready"
+                    ? "The preview is using a derived GLB with the baked face texture."
+                    : faceBake.status === "failed"
+                      ? faceBake.error ?? "Could not derive a face-textured GLB from this model."
+                      : "Upload a face photo and the app will derive a face-textured GLB once the body model is ready."
+                : "Upload a face photo to derive a new GLB with the face baked onto the head region."}
+            </p>
           </CardContent>
         </Card>
 
         <Card className="border-border/70">
           <CardHeader className="pb-3">
             <CardTitle>Outputs</CardTitle>
-            <CardDescription>Primary body asset plus any extra mesh files returned by the provider.</CardDescription>
+            <CardDescription>Reference photos, face source, render source, and any mesh files returned by the provider.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               {captures.front ? (
                 <div className="overflow-hidden rounded-2xl border bg-card">
                   <img src={captures.front.dataUrl} alt="Front reference" className="aspect-[4/5] w-full object-cover" />
@@ -749,10 +970,40 @@ export function BodyScanContent() {
                   </div>
                 </div>
               ) : null}
+
+              {captures.render ? (
+                <div className="overflow-hidden rounded-2xl border bg-card">
+                  <img src={captures.render.dataUrl} alt="Render source" className="aspect-[4/5] w-full object-cover" />
+                  <div className="p-3">
+                    <p className="text-sm font-medium">Render source</p>
+                    <p className="text-xs text-muted-foreground">{captures.render.fileName}</p>
+                  </div>
+                </div>
+              ) : null}
+
+              {captures.face ? (
+                <div className="overflow-hidden rounded-2xl border bg-card">
+                  <img src={captures.face.dataUrl} alt="Face source" className="aspect-[4/5] w-full object-cover" />
+                  <div className="p-3">
+                    <p className="text-sm font-medium">Face source</p>
+                    <p className="text-xs text-muted-foreground">{captures.face.fileName}</p>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {task?.status === "ready" ? (
               <div className="space-y-3 rounded-2xl border p-4">
+                {faceBake.status === "ready" && faceBake.modelUrl ? (
+                  <a
+                    href={faceBake.modelUrl}
+                    download="face-baked-body.glb"
+                    className="flex items-center justify-between rounded-xl bg-secondary/40 px-4 py-3 text-sm font-medium"
+                  >
+                    <span>Download face-baked GLB</span>
+                    <span className="text-muted-foreground">Derived</span>
+                  </a>
+                ) : null}
                 {task.modelUrl ? (
                   <a
                     href={task.modelUrl}

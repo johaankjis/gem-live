@@ -12,6 +12,7 @@ import {
   Upload,
 } from "lucide-react"
 import { NativeModelViewer } from "@/components/closet/native-model-viewer"
+import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -21,11 +22,19 @@ import { cn } from "@/lib/utils"
 import { toast } from "@/hooks/use-toast"
 
 type CaptureView = "front" | "side"
+type UploadSlot = CaptureView | "render" | "face"
 
 type CaptureAsset = {
   dataUrl: string
   fileName: string
   source: "live" | "upload"
+}
+
+type BodyScanCaptures = {
+  front?: CaptureAsset
+  side?: CaptureAsset
+  render?: CaptureAsset
+  face?: CaptureAsset
 }
 
 type BodyScanTaskPayload = {
@@ -54,11 +63,24 @@ type BodyScanTask = {
   error?: string
 }
 
+type FaceBakeState = {
+  status: "idle" | "processing" | "ready" | "failed"
+  requestKey?: string
+  modelUrl?: string
+  error?: string
+}
+
 const POLL_INTERVAL_MS = 4000
 const MAX_AUTO_POLL_DURATION_MINUTES = 12
 const POLL_LIMIT = Math.ceil((MAX_AUTO_POLL_DURATION_MINUTES * 60_000) / POLL_INTERVAL_MS)
 const CAPTURE_STORAGE_KEY = "live-body-scan:capture-assets"
 const TASK_STORAGE_KEY = "live-body-scan:task"
+
+function revokeObjectUrl(url?: string) {
+  if (url?.startsWith("blob:")) {
+    URL.revokeObjectURL(url)
+  }
+}
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -77,6 +99,10 @@ function normalizeTaskStatus(status?: string): BodyScanTaskStatus {
   if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
   if (["failed", "error", "cancelled", "canceled"].includes(normalized)) return "failed"
   return "processing"
+}
+
+function shouldResetGeneratedModel(slot: UploadSlot) {
+  return slot !== "face"
 }
 
 function statusLabel(status: BodyScanTaskStatus) {
@@ -107,6 +133,44 @@ function getMetadataEntries(metadata: unknown) {
     }))
 }
 
+function getCaptureCopy(view: UploadSlot) {
+  if (view === "front") {
+    return {
+      title: "Front View",
+      description: "Required. Full body in frame, neutral pose, arms slightly away from the torso.",
+      requirementLabel: "Required",
+      supportsLiveCapture: true,
+    }
+  }
+
+  if (view === "side") {
+    return {
+      title: "Side View",
+      description: "Optional but recommended. Turn 90 degrees and keep both feet visible.",
+      requirementLabel: "Recommended",
+      supportsLiveCapture: true,
+    }
+  }
+
+  if (view === "render") {
+    return {
+      title: "Render Photo",
+      description:
+        "Optional. Upload a stronger full-body photo to use as the actual 3D avatar render source.",
+      requirementLabel: "Optional",
+      supportsLiveCapture: false,
+    }
+  }
+
+  return {
+    title: "Face Photo",
+    description:
+      "Optional. Upload a straight-on headshot. It will be pinned onto the 3D avatar in the app preview.",
+    requirementLabel: "Optional",
+    supportsLiveCapture: false,
+  }
+}
+
 function CaptureCard({
   view,
   asset,
@@ -116,19 +180,16 @@ function CaptureCard({
   onUpload,
   onClear,
 }: {
-  view: CaptureView
+  view: UploadSlot
   asset?: CaptureAsset
   busy: boolean
   isLive: boolean
   onCapture: (view: CaptureView) => void
-  onUpload: (view: CaptureView) => void
-  onClear: (view: CaptureView) => void
+  onUpload: (view: UploadSlot) => void
+  onClear: (view: UploadSlot) => void
 }) {
-  const title = view === "front" ? "Front View" : "Side View"
-  const description =
-    view === "front"
-      ? "Required. Full body in frame, neutral pose, arms slightly away from the torso."
-      : "Optional but recommended. Turn 90 degrees and keep both feet visible."
+  const { title, description, requirementLabel, supportsLiveCapture } = getCaptureCopy(view)
+  const liveCaptureView = view === "render" || view === "face" ? null : view
 
   return (
     <div className="space-y-3 rounded-2xl border p-3">
@@ -149,7 +210,7 @@ function CaptureCard({
 
         <div className="absolute left-2 top-2 flex gap-2">
           <Badge variant={asset ? "default" : "secondary"}>{asset ? "Ready" : "Waiting"}</Badge>
-          <Badge variant="outline">{view === "front" ? "Required" : "Recommended"}</Badge>
+          <Badge variant="outline">{requirementLabel}</Badge>
         </div>
       </div>
 
@@ -163,17 +224,23 @@ function CaptureCard({
         ) : null}
       </div>
 
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Button
-          type="button"
-          variant="outline"
-          className="gap-1.5"
-          onClick={() => onCapture(view)}
-          disabled={busy || !isLive}
-        >
-          <Camera className="size-3.5" />
-          Capture Live
-        </Button>
+      <div className={cn("grid gap-2", supportsLiveCapture ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
+        {supportsLiveCapture ? (
+          <Button
+            type="button"
+            variant="outline"
+            className="gap-1.5"
+            onClick={() => {
+              if (liveCaptureView) {
+                onCapture(liveCaptureView)
+              }
+            }}
+            disabled={busy || !isLive}
+          >
+            <Camera className="size-3.5" />
+            Capture Live
+          </Button>
+        ) : null}
         <Button type="button" className="gap-1.5" onClick={() => onUpload(view)} disabled={busy}>
           <Upload className="size-3.5" />
           Upload
@@ -197,8 +264,9 @@ export function LiveBodyScanPanel({
   captureLiveImage: (view: CaptureView) => Promise<string>
 }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
-  const [pendingUploadView, setPendingUploadView] = useState<CaptureView>("front")
-  const [captures, setCaptures] = useState<{ front?: CaptureAsset; side?: CaptureAsset }>({})
+  const lastFaceBakeKeyRef = useRef<string | null>(null)
+  const [pendingUploadSlot, setPendingUploadSlot] = useState<UploadSlot>("front")
+  const [captures, setCaptures] = useState<BodyScanCaptures>({})
   const [isCaptureHydrated, setIsCaptureHydrated] = useState(false)
   const [isTaskHydrated, setIsTaskHydrated] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
@@ -206,12 +274,20 @@ export function LiveBodyScanPanel({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pollAttempt, setPollAttempt] = useState(0)
   const [task, setTask] = useState<BodyScanTask | null>(null)
+  const [faceBake, setFaceBake] = useState<FaceBakeState>({ status: "idle" })
 
   const metadataEntries = useMemo(() => getMetadataEntries(task?.metadata), [task?.metadata])
   const captureCount = Number(Boolean(captures.front)) + Number(Boolean(captures.side))
   const captureProgress = (captureCount / 2) * 100
   const isTaskActive = task?.status === "queued" || task?.status === "processing"
   const isBusy = isUploading || isCapturingLive || isSubmitting || isTaskActive
+  const generationPreviewAsset = captures.render ?? captures.front
+  const generationSourceLabel = captures.render ? "Render photo" : "Front reference"
+  const faceBakeRequestKey =
+    task?.status === "ready" && task.modelUrl && captures.face?.dataUrl
+      ? `${task.taskId}:${captures.face.dataUrl}`
+      : null
+  const resolvedModelUrl = faceBake.status === "ready" && faceBake.modelUrl ? faceBake.modelUrl : task?.modelUrl
 
   useEffect(() => {
     try {
@@ -221,8 +297,8 @@ export function LiveBodyScanPanel({
         return
       }
 
-      const parsed = JSON.parse(raw) as { front?: CaptureAsset; side?: CaptureAsset }
-      const nextCaptures: { front?: CaptureAsset; side?: CaptureAsset } = {}
+      const parsed = JSON.parse(raw) as BodyScanCaptures
+      const nextCaptures: BodyScanCaptures = {}
 
       if (
         parsed.front?.dataUrl &&
@@ -240,6 +316,22 @@ export function LiveBodyScanPanel({
         nextCaptures.side = parsed.side
       }
 
+      if (
+        parsed.render?.dataUrl &&
+        parsed.render?.fileName &&
+        parsed.render.source === "upload"
+      ) {
+        nextCaptures.render = parsed.render
+      }
+
+      if (
+        parsed.face?.dataUrl &&
+        parsed.face?.fileName &&
+        parsed.face.source === "upload"
+      ) {
+        nextCaptures.face = parsed.face
+      }
+
       setCaptures(nextCaptures)
     } catch {
       window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
@@ -251,7 +343,7 @@ export function LiveBodyScanPanel({
   useEffect(() => {
     if (!isCaptureHydrated) return
 
-    const hasCaptures = Boolean(captures.front || captures.side)
+    const hasCaptures = Boolean(captures.front || captures.side || captures.render || captures.face)
     if (!hasCaptures) {
       window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
       return
@@ -341,8 +433,8 @@ export function LiveBodyScanPanel({
 
         if (nextStatus === "ready") {
           toast({
-            title: "Body model ready",
-            description: "Your reconstructed body model is available below.",
+            title: "3D avatar ready",
+            description: "Your generated 3D body render is available below.",
           })
           return
         }
@@ -368,9 +460,84 @@ export function LiveBodyScanPanel({
     return () => window.clearTimeout(timeoutId)
   }, [isTaskActive, pollAttempt, task?.taskId])
 
-  const openUploadPicker = (view: CaptureView) => {
+  useEffect(() => {
+    return () => {
+      revokeObjectUrl(faceBake.modelUrl)
+    }
+  }, [faceBake.modelUrl])
+
+  useEffect(() => {
+    if (!faceBakeRequestKey || !task?.modelUrl || !captures.face?.dataUrl) {
+      lastFaceBakeKeyRef.current = null
+      setFaceBake((current) => {
+        if (current.status === "idle" && !current.modelUrl && !current.error) {
+          return current
+        }
+
+        revokeObjectUrl(current.modelUrl)
+        return { status: "idle" }
+      })
+      return
+    }
+
+    if (lastFaceBakeKeyRef.current === faceBakeRequestKey) {
+      return
+    }
+
+    lastFaceBakeKeyRef.current = faceBakeRequestKey
+    let cancelled = false
+
+    setFaceBake((current) => {
+      revokeObjectUrl(current.modelUrl)
+      return {
+        status: "processing",
+        requestKey: faceBakeRequestKey,
+      }
+    })
+
+    void (async () => {
+      try {
+        const bakedModelBlob = await requestFaceBakedBodyModel({
+          modelUrl: task.modelUrl!,
+          faceImageDataUrl: captures.face!.dataUrl,
+        })
+
+        if (cancelled) return
+
+        const bakedModelUrl = URL.createObjectURL(bakedModelBlob)
+        setFaceBake((current) => {
+          revokeObjectUrl(current.modelUrl)
+          return {
+            status: "ready",
+            requestKey: faceBakeRequestKey,
+            modelUrl: bakedModelUrl,
+          }
+        })
+
+        toast({
+          title: "Face-textured GLB ready",
+          description: "Your derived body model now includes the baked face texture.",
+        })
+      } catch (error) {
+        if (cancelled) return
+
+        setFaceBake((current) => ({
+          status: "failed",
+          requestKey: faceBakeRequestKey,
+          error: error instanceof Error ? error.message : "Could not bake the face texture onto the model.",
+          modelUrl: current.modelUrl,
+        }))
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [captures.face?.dataUrl, faceBakeRequestKey, task?.modelUrl])
+
+  const openUploadPicker = (view: UploadSlot) => {
     if (isBusy) return
-    setPendingUploadView(view)
+    setPendingUploadSlot(view)
     fileInputRef.current?.click()
   }
 
@@ -382,16 +549,19 @@ export function LiveBodyScanPanel({
     try {
       setIsUploading(true)
       const dataUrl = await fileToDataUrl(file)
+      const shouldResetTask = shouldResetGeneratedModel(pendingUploadSlot)
       setCaptures((current) => ({
         ...current,
-        [pendingUploadView]: {
+        [pendingUploadSlot]: {
           dataUrl,
           fileName: file.name,
           source: "upload",
         },
       }))
-      setTask(null)
-      setPollAttempt(0)
+      if (shouldResetTask) {
+        setTask(null)
+        setPollAttempt(0)
+      }
     } catch (error) {
       toast({
         title: "Upload failed",
@@ -430,11 +600,13 @@ export function LiveBodyScanPanel({
     }
   }
 
-  const clearCapture = (view: CaptureView) => {
+  const clearCapture = (view: UploadSlot) => {
     if (isBusy) return
     setCaptures((current) => ({ ...current, [view]: undefined }))
-    setTask(null)
-    setPollAttempt(0)
+    if (shouldResetGeneratedModel(view)) {
+      setTask(null)
+      setPollAttempt(0)
+    }
   }
 
   const refreshTask = async () => {
@@ -498,6 +670,7 @@ export function LiveBodyScanPanel({
         },
         body: JSON.stringify({
           imageUrl: captures.front.dataUrl,
+          renderImageUrl: captures.render?.dataUrl,
           include3dKeypoints: true,
           exportMeshes: true,
         }),
@@ -515,10 +688,12 @@ export function LiveBodyScanPanel({
       })
 
       toast({
-        title: captures.side ? "Body scan started" : "Front-view body scan started",
-        description: captures.side
-          ? "Front and side references are saved for this scan session."
-          : "The current FAL model uses the front view. The side capture is kept for later review and future upgrades.",
+        title: captures.render ? "Avatar render started" : captures.side ? "Body scan started" : "Front-view body scan started",
+        description: captures.render
+          ? "Your uploaded render photo will drive the 3D avatar while the front and side references stay attached."
+          : captures.side
+            ? "Front and side references are saved for this scan session."
+            : "The current FAL model uses the front view. The side capture is kept for later review and future upgrades.",
       })
     } catch (error) {
       setTask({
@@ -541,7 +716,7 @@ export function LiveBodyScanPanel({
             <div>
               <CardTitle>Body Scan</CardTitle>
               <CardDescription>
-                Use Gemini Live to frame front and side references, or upload photos instead.
+                Use Gemini Live for the scan references, then optionally upload a dedicated photo for the final 3D render.
               </CardDescription>
             </div>
             <Badge variant="outline">{isLive ? "Live capture ready" : "Upload only"}</Badge>
@@ -568,6 +743,14 @@ export function LiveBodyScanPanel({
                 <span>Side view</span>
                 {captures.side ? <Check className="size-4 text-primary" /> : <span>Recommended</span>}
               </div>
+              <div className="flex items-center justify-between">
+                <span>Render photo</span>
+                {captures.render ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
+              </div>
+              <div className="flex items-center justify-between">
+                <span>Face photo</span>
+                {captures.face ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
+              </div>
             </div>
           </div>
 
@@ -590,6 +773,24 @@ export function LiveBodyScanPanel({
               onUpload={openUploadPicker}
               onClear={clearCapture}
             />
+            <CaptureCard
+              view="render"
+              asset={captures.render}
+              busy={isBusy}
+              isLive={isLive}
+              onCapture={handleLiveCapture}
+              onUpload={openUploadPicker}
+              onClear={clearCapture}
+            />
+            <CaptureCard
+              view="face"
+              asset={captures.face}
+              busy={isBusy}
+              isLive={isLive}
+              onCapture={handleLiveCapture}
+              onUpload={openUploadPicker}
+              onClear={clearCapture}
+            />
           </div>
 
           {!isLive ? (
@@ -605,7 +806,7 @@ export function LiveBodyScanPanel({
           <div className="flex flex-wrap gap-2">
             <Button type="button" className="gap-1.5" onClick={submitBodyScan} disabled={!captures.front || isBusy}>
               {isSubmitting ? <Loader2 className="size-3.5 animate-spin" /> : <Sparkles className="size-3.5" />}
-              Generate 3D Body
+              Generate 3D Avatar
             </Button>
             {task?.taskId && task.status !== "ready" && !task.taskId.startsWith("failed-") ? (
               <Button type="button" variant="outline" className="gap-1.5" onClick={refreshTask}>
@@ -622,34 +823,49 @@ export function LiveBodyScanPanel({
           <div className="flex items-center justify-between gap-3">
             <div>
               <CardTitle>Scan Result</CardTitle>
-              <CardDescription>FAL task status, metadata, and 3D preview.</CardDescription>
+              <CardDescription>FAL task status, face bake, render source, metadata, and 3D preview.</CardDescription>
             </div>
             <Badge variant={statusBadgeVariant(task?.status ?? "idle")}>{statusLabel(task?.status ?? "idle")}</Badge>
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="aspect-square overflow-hidden rounded-3xl bg-secondary/40">
-            {task?.status === "ready" && task.modelUrl ? (
+            {task?.status === "ready" && resolvedModelUrl ? (
               <NativeModelViewer
-                src={task.modelUrl}
-                alt="Generated body model"
-                poster={task.thumbnailUrl ?? captures.front?.dataUrl}
+                src={resolvedModelUrl}
+                alt="Generated 3D avatar"
+                poster={task.thumbnailUrl ?? generationPreviewAsset?.dataUrl}
                 className="relative h-full w-full"
               />
-            ) : captures.front ? (
-              <img src={captures.front.dataUrl} alt="Front body scan reference" className="h-full w-full object-cover" />
+            ) : generationPreviewAsset ? (
+              <img
+                src={generationPreviewAsset.dataUrl}
+                alt={`${generationSourceLabel} preview`}
+                className="h-full w-full object-cover"
+              />
             ) : (
               <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-muted-foreground">
                 <div className="flex size-16 items-center justify-center rounded-2xl border border-dashed">
                   <Sparkles className="size-6" />
                 </div>
-                <p className="font-medium text-foreground">No body model yet</p>
+                <p className="font-medium text-foreground">No 3D avatar yet</p>
                 <p className="max-w-sm text-sm">
-                  Capture or upload a front view, then start the scan to generate the preview.
+                  Capture the references, optionally add a render photo, then start the scan to generate the preview.
                 </p>
               </div>
             )}
           </div>
+          <p className="text-xs text-muted-foreground">
+            {captures.face
+              ? faceBake.status === "processing"
+                ? "Baking a derived GLB with the uploaded face texture onto the head region."
+                : faceBake.status === "ready"
+                  ? "The preview is using a derived GLB with the baked face texture."
+                  : faceBake.status === "failed"
+                    ? faceBake.error ?? "Could not derive a face-textured GLB from this model."
+                    : "Upload a face photo and the app will derive a face-textured GLB once the body model is ready."
+              : "Upload a face photo to derive a new GLB with the face baked onto the head region."}
+          </p>
 
           {task?.taskId ? (
             <div className="space-y-3 rounded-2xl border p-4">
@@ -679,6 +895,32 @@ export function LiveBodyScanPanel({
                   <span>{captures.side ? "Ready" : "Not added"}</span>
                 </div>
                 <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Render photo</span>
+                  <span>{captures.render ? "Ready" : "Using front image"}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Face source</span>
+                  <span>{captures.face ? "Ready" : "Not added"}</span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Face bake</span>
+                  <span>
+                    {faceBake.status === "processing"
+                      ? "Baking"
+                      : faceBake.status === "ready"
+                        ? "Derived GLB ready"
+                        : faceBake.status === "failed"
+                          ? "Failed"
+                          : captures.face
+                            ? "Waiting for model"
+                            : "Not requested"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">Render source</span>
+                  <span>{generationSourceLabel}</span>
+                </div>
+                <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">Mesh export</span>
                   <span>{task.status === "ready" && task.extraAssetUrls?.length ? "Available" : "Pending"}</span>
                 </div>
@@ -699,6 +941,19 @@ export function LiveBodyScanPanel({
 
           {task?.status === "ready" ? (
             <div className="space-y-2">
+              {faceBake.status === "ready" && faceBake.modelUrl ? (
+                <a
+                  href={faceBake.modelUrl}
+                  download="face-baked-body.glb"
+                  className={cn(
+                    "flex items-center justify-between rounded-xl border bg-secondary/30 px-4 py-3 text-sm font-medium",
+                    "transition-colors hover:bg-secondary/45"
+                  )}
+                >
+                  <span>Download face-baked GLB</span>
+                  <span className="text-muted-foreground">Derived</span>
+                </a>
+              ) : null}
               {task.modelUrl ? (
                 <a
                   href={task.modelUrl}

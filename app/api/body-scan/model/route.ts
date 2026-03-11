@@ -27,6 +27,7 @@ export async function POST(request: Request) {
 
     const body = (await request.json()) as {
       imageUrl?: string
+      renderImageUrl?: string
       maskUrl?: string
       exportMeshes?: boolean
       include3dKeypoints?: boolean
@@ -43,6 +44,13 @@ export async function POST(request: Request) {
       )
     }
 
+    if (body.renderImageUrl && !isSupportedImageSource(body.renderImageUrl)) {
+      return NextResponse.json(
+        { error: "renderImageUrl must be a public http(s) URL or a base64 data URI" },
+        { status: 400 }
+      )
+    }
+
     if (body.maskUrl && !isSupportedImageSource(body.maskUrl)) {
       return NextResponse.json(
         { error: "maskUrl must be a public http(s) URL or a base64 data URI" },
@@ -50,8 +58,10 @@ export async function POST(request: Request) {
       )
     }
 
+    const generationImageUrl = body.renderImageUrl ?? body.imageUrl
+
     const task = await provider.createTask({
-      imageUrl: body.imageUrl,
+      imageUrl: generationImageUrl,
       maskUrl: body.maskUrl,
       exportMeshes: body.exportMeshes,
       include3dKeypoints: body.include3dKeypoints,
