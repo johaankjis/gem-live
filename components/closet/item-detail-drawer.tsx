@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Loader2, RefreshCw, Trash2 } from "lucide-react"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Badge } from "@/components/ui/badge"
@@ -48,11 +48,15 @@ export function ItemDetailDrawer({
 }) {
   const { updateItem } = useClosetCopilot()
   const [isRefreshingModel, setIsRefreshingModel] = useState(false)
-
-  if (!item) return null
+  const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
+  const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
+  const canRenderInteractiveModel =
+    item?.model3d?.status === "ready" &&
+    Boolean(item.model3d.modelUrl) &&
+    (!taskKey || refreshedTaskKey === taskKey)
 
   const refreshModelStatus = async () => {
-    if (!item.model3d?.taskId) return
+    if (!item?.model3d?.taskId) return
 
     try {
       setIsRefreshingModel(true)
@@ -84,6 +88,9 @@ export function ItemDetailDrawer({
           completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
         },
       })
+      if (item.model3d.provider === "tripo") {
+        setRefreshedTaskKey(`${item.id}:${item.model3d.taskId}`)
+      }
     } catch (error) {
       updateItem(item.id, {
         model3d: {
@@ -98,6 +105,21 @@ export function ItemDetailDrawer({
     }
   }
 
+  useEffect(() => {
+    setRefreshedTaskKey(null)
+  }, [taskKey])
+
+  useEffect(() => {
+    if (!open) return
+    if (!item?.model3d?.taskId) return
+    if (item.model3d.provider !== "tripo") return
+    if (isRefreshingModel) return
+
+    void refreshModelStatus()
+  }, [open, item?.id, item?.model3d?.provider, item?.model3d?.taskId])
+
+  if (!item) return null
+
   return (
     <Sheet open={open} onOpenChange={onClose}>
       <SheetContent className="w-full overflow-y-auto sm:max-w-md">
@@ -108,7 +130,7 @@ export function ItemDetailDrawer({
 
         <div className="space-y-6 p-4">
           <div className="aspect-square overflow-hidden rounded-xl bg-secondary/60">
-            {item.model3d?.status === "ready" && item.model3d.modelUrl ? (
+            {canRenderInteractiveModel ? (
               <NativeModelViewer
                 src={item.model3d.modelUrl}
                 alt={`${item.name} 3D model`}
@@ -135,7 +157,7 @@ export function ItemDetailDrawer({
               <p className="text-sm text-muted-foreground">{item.model3d.error}</p>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              {item.model3d?.taskId && item.model3d.status !== "ready" ? (
+              {item.model3d?.taskId ? (
                 <Button
                   type="button"
                   variant="outline"

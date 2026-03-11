@@ -1,10 +1,22 @@
 "use client"
 
-import { Layers3, Shirt } from "lucide-react"
+import { useEffect, useState } from "react"
+import { Layers3, Loader2, RefreshCw, Shirt } from "lucide-react"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 import { NativeModelViewer } from "./native-model-viewer"
+
+function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
+  const normalized = status?.trim().toLowerCase()
+  if (!normalized) return "processing"
+  if (["queued", "pending", "submitted"].includes(normalized)) return "queued"
+  if (["running", "processing", "in_progress", "executing"].includes(normalized)) return "processing"
+  if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
+  if (["failed", "error", "cancelled", "canceled", "blocked"].includes(normalized)) return "failed"
+  return "processing"
+}
 
 function modelStatusLabel(status?: ClothingModel3d["status"]) {
   if (!status || status === "not_requested") return "No 3D model"
@@ -22,6 +34,74 @@ export function ClosetStagePanel({
   item: ClothingItem | null
   onOpenDetails: () => void
 }) {
+  const { updateItem } = useClosetCopilot()
+  const [isRefreshingModel, setIsRefreshingModel] = useState(false)
+  const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
+
+  const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
+
+  const refreshModelStatus = async () => {
+    if (!item?.model3d?.taskId) return
+
+    try {
+      setIsRefreshingModel(true)
+      const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
+        cache: "no-store",
+      })
+      const payload = (await response.json()) as {
+        error?: string
+        provider?: ClothingModel3d["provider"]
+        status?: string
+        modelUrl?: string
+        thumbnailUrl?: string
+        previewUrl?: string
+      }
+
+      if (!response.ok) {
+        throw new Error(payload.error ?? "Could not refresh the 3D model status.")
+      }
+
+      const status = normalizeModelStatus(payload.status)
+      updateItem(item.id, {
+        model3d: {
+          provider: payload.provider ?? item.model3d.provider,
+          status,
+          taskId: item.model3d.taskId,
+          modelUrl: payload.modelUrl,
+          thumbnailUrl: payload.thumbnailUrl,
+          previewUrl: payload.previewUrl,
+          completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
+        },
+      })
+      if (item.model3d.provider === "tripo") {
+        setRefreshedTaskKey(`${item.id}:${item.model3d.taskId}`)
+      }
+    } catch (error) {
+      updateItem(item.id, {
+        model3d: {
+          provider: item.model3d.provider,
+          status: "failed",
+          taskId: item.model3d.taskId,
+          error: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
+        },
+      })
+    } finally {
+      setIsRefreshingModel(false)
+    }
+  }
+
+  useEffect(() => {
+    setRefreshedTaskKey(null)
+  }, [taskKey])
+
+  useEffect(() => {
+    if (!item?.model3d?.taskId) return
+    if (item.model3d.provider !== "tripo") return
+    if (isRefreshingModel) return
+
+    void refreshModelStatus()
+  }, [item?.id, item?.model3d?.provider, item?.model3d?.taskId])
+
   if (!item) {
     return (
       <aside className="hidden xl:block xl:sticky xl:top-6">
@@ -42,7 +122,10 @@ export function ClosetStagePanel({
     )
   }
 
-  const hasInteractiveModel = item.model3d?.status === "ready" && Boolean(item.model3d.modelUrl)
+  const hasInteractiveModel =
+    item.model3d?.status === "ready" &&
+    Boolean(item.model3d.modelUrl) &&
+    (!taskKey || refreshedTaskKey === taskKey)
   const stageImage = item.model3d?.thumbnailUrl ?? item.image
 
   return (
@@ -114,6 +197,12 @@ export function ClosetStagePanel({
             </div>
 
             <div className="flex flex-wrap gap-2">
+              {item.model3d?.taskId ? (
+                <Button type="button" size="sm" variant="outline" onClick={refreshModelStatus} disabled={isRefreshingModel}>
+                  {isRefreshingModel ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                  Refresh Model
+                </Button>
+              ) : null}
               <Button type="button" size="sm" onClick={onOpenDetails}>
                 Open Details
               </Button>
