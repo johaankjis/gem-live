@@ -6,6 +6,8 @@ export async function POST(request: Request) {
     const body = (await request.json()) as {
       modelUrl?: string
       faceImageDataUrl?: string
+      faceImagePrewarped?: boolean
+      modelMetadata?: unknown
     }
 
     if (!body.modelUrl) {
@@ -19,6 +21,8 @@ export async function POST(request: Request) {
     const bakedModel = await bakeFaceTexturedBodyModel({
       modelUrl: body.modelUrl,
       faceImageDataUrl: body.faceImageDataUrl,
+      faceImagePrewarped: body.faceImagePrewarped,
+      modelMetadata: body.modelMetadata,
     })
 
     return new Response(bakedModel, {

@@ -1,5 +1,12 @@
 import sharp from "sharp"
 import { parseDataUrl } from "@/lib/server/gemini"
+import {
+  buildFaceWarpPointSet,
+  extractModelFaceWarpTargets,
+  FACE_WARP_OUTPUT_SIZE,
+  FACE_WARP_TRIANGLES,
+  type Point,
+} from "@/lib/shared/face-warp-targets"
 
 type GlbChunk = {
   length: number
@@ -338,7 +345,122 @@ function selectFaceRegion(positions: Float32Array, indices: Uint32Array | Uint16
   }
 }
 
-function createFaceUvAccessorData(positions: Float32Array, faceVertexMask: Uint8Array, faceBounds: BodyBounds) {
+function computeBarycentricCoordinates(point: Point, triangle: [Point, Point, Point]) {
+  const [a, b, c] = triangle
+  const denominator =
+    (b.y - c.y) * (a.x - c.x) +
+    (c.x - b.x) * (a.y - c.y)
+
+  if (Math.abs(denominator) < 1e-8) {
+    return null
+  }
+
+  const alpha =
+    ((b.y - c.y) * (point.x - c.x) +
+      (c.x - b.x) * (point.y - c.y)) /
+    denominator
+  const beta =
+    ((c.y - a.y) * (point.x - c.x) +
+      (a.x - c.x) * (point.y - c.y)) /
+    denominator
+  const gamma = 1 - alpha - beta
+
+  return { alpha, beta, gamma }
+}
+
+function createFeatureGuidedFaceUvAccessorData(
+  positions: Float32Array,
+  faceVertexMask: Uint8Array,
+  modelMetadata: unknown
+) {
+  const targets = extractModelFaceWarpTargets(modelMetadata)
+  if (!targets) {
+    return undefined
+  }
+
+  const pointSet = buildFaceWarpPointSet(targets)
+  const destinationUvs = pointSet.destinationPoints.map((point) => ({
+    x: clamp(point.x / FACE_WARP_OUTPUT_SIZE, 0, 1),
+    y: clamp(1 - point.y / FACE_WARP_OUTPUT_SIZE, 0, 1),
+  }))
+  const uvData = new Float32Array((positions.length / 3) * 2)
+  const width = Math.max(pointSet.sourceBounds.right - pointSet.sourceBounds.left, 1e-6)
+  const height = Math.max(pointSet.sourceBounds.bottom - pointSet.sourceBounds.top, 1e-6)
+
+  for (let index = 0; index < positions.length / 3; index += 1) {
+    if (!faceVertexMask[index]) continue
+
+    const positionOffset = index * 3
+    const uvOffset = index * 2
+    const projectedPoint = {
+      x: positions[positionOffset],
+      y: pointSet.normalizeY(positions[positionOffset + 1]),
+    }
+
+    let mappedUv: Point | undefined
+
+    for (const triangle of FACE_WARP_TRIANGLES) {
+      const barycentric = computeBarycentricCoordinates(projectedPoint, [
+        pointSet.sourcePoints[triangle[0]],
+        pointSet.sourcePoints[triangle[1]],
+        pointSet.sourcePoints[triangle[2]],
+      ])
+
+      if (!barycentric) continue
+
+      const epsilon = 1e-4
+      if (
+        barycentric.alpha < -epsilon ||
+        barycentric.beta < -epsilon ||
+        barycentric.gamma < -epsilon
+      ) {
+        continue
+      }
+
+      const destinationA = destinationUvs[triangle[0]]
+      const destinationB = destinationUvs[triangle[1]]
+      const destinationC = destinationUvs[triangle[2]]
+      mappedUv = {
+        x:
+          destinationA.x * barycentric.alpha +
+          destinationB.x * barycentric.beta +
+          destinationC.x * barycentric.gamma,
+        y:
+          destinationA.y * barycentric.alpha +
+          destinationB.y * barycentric.beta +
+          destinationC.y * barycentric.gamma,
+      }
+      break
+    }
+
+    if (!mappedUv) {
+      mappedUv = {
+        x: clamp((projectedPoint.x - pointSet.sourceBounds.left) / width, 0, 1),
+        y: clamp(1 - (projectedPoint.y - pointSet.sourceBounds.top) / height, 0, 1),
+      }
+    }
+
+    uvData[uvOffset] = mappedUv.x
+    uvData[uvOffset + 1] = mappedUv.y
+  }
+
+  return uvData
+}
+
+function createFaceUvAccessorData(
+  positions: Float32Array,
+  faceVertexMask: Uint8Array,
+  faceBounds: BodyBounds,
+  modelMetadata?: unknown
+) {
+  const guidedUvData = modelMetadata
+    ? createFeatureGuidedFaceUvAccessorData(positions, faceVertexMask, modelMetadata)
+    : undefined
+
+  if (guidedUvData) {
+    return guidedUvData
+  }
+
   const uvData = new Float32Array((positions.length / 3) * 2)
   const width = Math.max(faceBounds.maxX - faceBounds.minX, 1e-6)
   const height = Math.max(faceBounds.maxY - faceBounds.minY, 1e-6)
@@ -389,12 +511,24 @@ function computeMinMax(values: Float32Array, componentSize: 2 | 3) {
   return { min, max }
 }
 
-async function createFaceTexturePng(faceImageDataUrl: string) {
+async function createFaceTexturePng(faceImageDataUrl: string, options?: { prewarped?: boolean }) {
   const parsedFace = parseDataUrl(faceImageDataUrl)
   assert(parsedFace, "Invalid face image data URL")
 
   const sourceBuffer = Buffer.from(parsedFace.data, "base64")
   const textureSize = 1024
+
+  if (options?.prewarped) {
+    return sharp(sourceBuffer)
+      .rotate()
+      .resize(textureSize, textureSize, {
+        fit: "contain",
+        background: { r: 0, g: 0, b: 0, alpha: 0 },
+      })
+      .png()
+      .toBuffer()
+  }
+
   const ellipseMask = Buffer.from(
     `<svg width="${textureSize}" height="${textureSize}" viewBox="0 0 ${textureSize} ${textureSize}" xmlns="http://www.w3.org/2000/svg">
       <rect width="${textureSize}" height="${textureSize}" fill="black"/>
@@ -460,10 +594,12 @@ function appendChunk(
 export async function bakeFaceTexturedBodyModel(params: {
   modelUrl: string
   faceImageDataUrl: string
+  faceImagePrewarped?: boolean
+  modelMetadata?: unknown
 }) {
   const [modelBuffer, faceTextureBuffer] = await Promise.all([
     downloadModelBuffer(params.modelUrl),
-    createFaceTexturePng(params.faceImageDataUrl),
+    createFaceTexturePng(params.faceImageDataUrl, { prewarped: params.faceImagePrewarped }),
   ])
 
   const { json, binChunk } = parseGlb(modelBuffer)
@@ -480,7 +616,12 @@ export async function bakeFaceTexturedBodyModel(params: {
 
   const faceSelection = selectFaceRegion(positions, indices)
   const bakedPositions = createLiftedFacePositions(positions, faceSelection.faceVertexMask, faceSelection.bodyBounds)
-  const uvData = createFaceUvAccessorData(positions, faceSelection.faceVertexMask, faceSelection.faceBounds)
+  const uvData = createFaceUvAccessorData(
+    positions,
+    faceSelection.faceVertexMask,
+    faceSelection.faceBounds,
+    params.modelMetadata
+  )
 
   const { min: positionMin, max: positionMax } = computeMinMax(bakedPositions, 3)
   const uvExtents = computeMinMax(uvData, 2)

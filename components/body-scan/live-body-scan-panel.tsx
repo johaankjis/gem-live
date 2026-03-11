@@ -11,6 +11,7 @@ import {
   Sparkles,
   Upload,
 } from "lucide-react"
+import { FaceCameraCaptureDialog, type FaceCameraCaptureValue } from "@/components/body-scan/face-camera-capture-dialog"
 import { NativeModelViewer } from "@/components/closet/native-model-viewer"
 import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -27,7 +28,7 @@ type UploadSlot = CaptureView | "render" | "face"
 type CaptureAsset = {
   dataUrl: string
   fileName: string
-  source: "live" | "upload"
+  source: "live" | "upload" | "camera"
 }
 
 type BodyScanCaptures = {
@@ -89,6 +90,17 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(new Error("Failed to read selected image"))
     reader.readAsDataURL(file)
   })
+}
+
+function normalizeStoredCaptureAsset(asset: Partial<CaptureAsset> | undefined, allowedSources: CaptureAsset["source"][]) {
+  if (!asset?.dataUrl || !asset?.fileName) return undefined
+  if (!allowedSources.includes(asset.source as CaptureAsset["source"])) return undefined
+
+  return {
+    dataUrl: asset.dataUrl,
+    fileName: asset.fileName,
+    source: asset.source as CaptureAsset["source"],
+  }
 }
 
 function normalizeTaskStatus(status?: string): BodyScanTaskStatus {
@@ -163,9 +175,9 @@ function getCaptureCopy(view: UploadSlot) {
   }
 
   return {
-    title: "Face Photo",
+    title: "Face Capture",
     description:
-      "Optional. Upload a straight-on headshot. It will be pinned onto the 3D avatar in the app preview.",
+      "Optional. Use your front camera for a centered face check, or upload a straight-on headshot as fallback.",
     requirementLabel: "Optional",
     supportsLiveCapture: false,
   }
@@ -177,6 +189,7 @@ function CaptureCard({
   busy,
   isLive,
   onCapture,
+  onCameraCapture,
   onUpload,
   onClear,
 }: {
@@ -185,11 +198,13 @@ function CaptureCard({
   busy: boolean
   isLive: boolean
   onCapture: (view: CaptureView) => void
+  onCameraCapture: () => void
   onUpload: (view: UploadSlot) => void
   onClear: (view: UploadSlot) => void
 }) {
   const { title, description, requirementLabel, supportsLiveCapture } = getCaptureCopy(view)
   const liveCaptureView = view === "render" || view === "face" ? null : view
+  const supportsCameraCapture = view === "face"
 
   return (
     <div className="space-y-3 rounded-2xl border p-3">
@@ -219,12 +234,21 @@ function CaptureCard({
         <p className="text-xs text-muted-foreground">{description}</p>
         {asset ? (
           <p className="text-[11px] text-muted-foreground">
-            {asset.source === "live" ? "Captured from Gemini Live" : asset.fileName}
+            {asset.source === "live"
+              ? "Captured from Gemini Live"
+              : asset.source === "camera"
+                ? "Captured with the front camera"
+                : asset.fileName}
           </p>
         ) : null}
       </div>
 
-      <div className={cn("grid gap-2", supportsLiveCapture ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
+      <div
+        className={cn(
+          "grid gap-2",
+          supportsLiveCapture || supportsCameraCapture ? "sm:grid-cols-2" : "sm:grid-cols-1"
+        )}
+      >
         {supportsLiveCapture ? (
           <Button
             type="button"
@@ -239,6 +263,12 @@ function CaptureCard({
           >
             <Camera className="size-3.5" />
             Capture Live
+          </Button>
+        ) : null}
+        {supportsCameraCapture ? (
+          <Button type="button" variant="outline" className="gap-1.5" onClick={onCameraCapture} disabled={busy}>
+            <Camera className="size-3.5" />
+            {asset?.source === "camera" ? "Retake" : "Use Camera"}
           </Button>
         ) : null}
         <Button type="button" className="gap-1.5" onClick={() => onUpload(view)} disabled={busy}>
@@ -271,6 +301,7 @@ export function LiveBodyScanPanel({
   const [isTaskHydrated, setIsTaskHydrated] = useState(false)
   const [isUploading, setIsUploading] = useState(false)
   const [isCapturingLive, setIsCapturingLive] = useState(false)
+  const [isFaceCameraOpen, setIsFaceCameraOpen] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pollAttempt, setPollAttempt] = useState(0)
   const [task, setTask] = useState<BodyScanTask | null>(null)
@@ -300,37 +331,15 @@ export function LiveBodyScanPanel({
       const parsed = JSON.parse(raw) as BodyScanCaptures
       const nextCaptures: BodyScanCaptures = {}
 
-      if (
-        parsed.front?.dataUrl &&
-        parsed.front?.fileName &&
-        (parsed.front.source === "live" || parsed.front.source === "upload")
-      ) {
-        nextCaptures.front = parsed.front
-      }
+      const front = normalizeStoredCaptureAsset(parsed.front, ["live", "upload"])
+      const side = normalizeStoredCaptureAsset(parsed.side, ["live", "upload"])
+      const render = normalizeStoredCaptureAsset(parsed.render, ["upload"])
+      const face = normalizeStoredCaptureAsset(parsed.face, ["upload", "camera"])
 
-      if (
-        parsed.side?.dataUrl &&
-        parsed.side?.fileName &&
-        (parsed.side.source === "live" || parsed.side.source === "upload")
-      ) {
-        nextCaptures.side = parsed.side
-      }
-
-      if (
-        parsed.render?.dataUrl &&
-        parsed.render?.fileName &&
-        parsed.render.source === "upload"
-      ) {
-        nextCaptures.render = parsed.render
-      }
-
-      if (
-        parsed.face?.dataUrl &&
-        parsed.face?.fileName &&
-        parsed.face.source === "upload"
-      ) {
-        nextCaptures.face = parsed.face
-      }
+      if (front) nextCaptures.front = front
+      if (side) nextCaptures.side = side
+      if (render) nextCaptures.render = render
+      if (face) nextCaptures.face = face
 
       setCaptures(nextCaptures)
     } catch {
@@ -500,6 +509,7 @@ export function LiveBodyScanPanel({
         const bakedModelBlob = await requestFaceBakedBodyModel({
           modelUrl: task.modelUrl!,
           faceImageDataUrl: captures.face!.dataUrl,
+          modelMetadata: task.metadata,
         })
 
         if (cancelled) return
@@ -609,6 +619,22 @@ export function LiveBodyScanPanel({
     }
   }
 
+  const handleFaceCameraSaved = (capture: FaceCameraCaptureValue) => {
+    setCaptures((current) => ({
+      ...current,
+      face: {
+        dataUrl: capture.dataUrl,
+        fileName: capture.fileName,
+        source: "camera",
+      },
+    }))
+
+    toast({
+      title: "Face captured",
+      description: "The face source is ready for the derived GLB bake.",
+    })
+  }
+
   const refreshTask = async () => {
     if (!task?.taskId || task.status === "ready" || task.taskId.startsWith("failed-")) return
 
@@ -709,6 +735,11 @@ export function LiveBodyScanPanel({
   return (
     <div className="space-y-4">
       <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileSelected} />
+      <FaceCameraCaptureDialog
+        open={isFaceCameraOpen}
+        onOpenChange={setIsFaceCameraOpen}
+        onCapture={handleFaceCameraSaved}
+      />
 
       <Card className="border-border/70">
         <CardHeader className="pb-3">
@@ -748,7 +779,7 @@ export function LiveBodyScanPanel({
                 {captures.render ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
               </div>
               <div className="flex items-center justify-between">
-                <span>Face photo</span>
+                <span>Face source</span>
                 {captures.face ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
               </div>
             </div>
@@ -761,6 +792,7 @@ export function LiveBodyScanPanel({
               busy={isBusy}
               isLive={isLive}
               onCapture={handleLiveCapture}
+              onCameraCapture={() => setIsFaceCameraOpen(true)}
               onUpload={openUploadPicker}
               onClear={clearCapture}
             />
@@ -770,6 +802,7 @@ export function LiveBodyScanPanel({
               busy={isBusy}
               isLive={isLive}
               onCapture={handleLiveCapture}
+              onCameraCapture={() => setIsFaceCameraOpen(true)}
               onUpload={openUploadPicker}
               onClear={clearCapture}
             />
@@ -779,6 +812,7 @@ export function LiveBodyScanPanel({
               busy={isBusy}
               isLive={isLive}
               onCapture={handleLiveCapture}
+              onCameraCapture={() => setIsFaceCameraOpen(true)}
               onUpload={openUploadPicker}
               onClear={clearCapture}
             />
@@ -788,6 +822,7 @@ export function LiveBodyScanPanel({
               busy={isBusy}
               isLive={isLive}
               onCapture={handleLiveCapture}
+              onCameraCapture={() => setIsFaceCameraOpen(true)}
               onUpload={openUploadPicker}
               onClear={clearCapture}
             />
@@ -858,13 +893,13 @@ export function LiveBodyScanPanel({
           <p className="text-xs text-muted-foreground">
             {captures.face
               ? faceBake.status === "processing"
-                ? "Baking a derived GLB with the uploaded face texture onto the head region."
+                ? "Baking a derived GLB with the captured face texture onto the head region."
                 : faceBake.status === "ready"
                   ? "The preview is using a derived GLB with the baked face texture."
                   : faceBake.status === "failed"
                     ? faceBake.error ?? "Could not derive a face-textured GLB from this model."
-                    : "Upload a face photo and the app will derive a face-textured GLB once the body model is ready."
-              : "Upload a face photo to derive a new GLB with the face baked onto the head region."}
+                    : "A face source is attached. The app will derive a face-textured GLB once the body model is ready."
+              : "Capture your face with the camera, or upload a straight-on headshot, to derive a face-textured GLB."}
           </p>
 
           {task?.taskId ? (

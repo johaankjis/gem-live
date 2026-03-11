@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
 import {
   AlertCircle,
+  Camera,
   Check,
   ImagePlus,
   Loader2,
@@ -13,6 +14,7 @@ import {
   Upload,
 } from "lucide-react"
 import { NativeModelViewer } from "@/components/closet/native-model-viewer"
+import { FaceCameraCaptureDialog, type FaceCameraCaptureValue } from "@/components/body-scan/face-camera-capture-dialog"
 import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -28,6 +30,7 @@ type UploadSlot = CaptureView | "render" | "face"
 type CaptureAsset = {
   dataUrl: string
   fileName: string
+  source: "upload" | "camera"
 }
 
 type BodyScanCaptures = {
@@ -89,6 +92,16 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.onerror = () => reject(new Error("Failed to read selected image"))
     reader.readAsDataURL(file)
   })
+}
+
+function normalizeStoredCaptureAsset(asset: Partial<CaptureAsset> | undefined): CaptureAsset | undefined {
+  if (!asset?.dataUrl || !asset?.fileName) return undefined
+
+  return {
+    dataUrl: asset.dataUrl,
+    fileName: asset.fileName,
+    source: asset.source === "camera" ? "camera" : "upload",
+  }
 }
 
 function normalizeTaskStatus(status?: string): BodyScanTaskStatus {
@@ -164,9 +177,9 @@ function getCaptureCopy(view: UploadSlot) {
   }
 
   return {
-    title: "Face Photo",
+    title: "Face Capture",
     description:
-      "Optional. Upload a straight-on headshot. It will be pinned onto the 3D avatar in the app preview for a more personal try-on view.",
+      "Optional. Use your front camera for a centered face check, or upload a straight-on headshot as fallback.",
     requirementLabel: "Optional",
   }
 }
@@ -176,15 +189,18 @@ function CaptureCard({
   asset,
   busy,
   onSelect,
+  onCameraCapture,
   onClear,
 }: {
   view: UploadSlot
   asset?: CaptureAsset
   busy: boolean
   onSelect: (view: UploadSlot) => void
+  onCameraCapture: () => void
   onClear: (view: UploadSlot) => void
 }) {
   const { title, description, requirementLabel } = getCaptureCopy(view)
+  const supportsCameraCapture = view === "face"
 
   return (
     <Card className={cn("overflow-hidden border-border/70", asset && "border-primary/40 shadow-sm")}>
@@ -213,15 +229,31 @@ function CaptureCard({
         <div className="space-y-1">
           <p className="font-medium">{title}</p>
           <p className="text-sm text-muted-foreground">{description}</p>
-          {asset ? <p className="text-xs text-muted-foreground">{asset.fileName}</p> : null}
+          {asset ? (
+            <p className="text-xs text-muted-foreground">
+              {asset.source === "camera" ? "Captured with the front camera" : asset.fileName}
+            </p>
+          ) : null}
         </div>
-        <div className="flex gap-2">
-          <Button type="button" className="flex-1 gap-1.5" onClick={() => onSelect(view)} disabled={busy}>
+        <div className={cn("grid gap-2", supportsCameraCapture ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
+          {supportsCameraCapture ? (
+            <Button type="button" variant="outline" className="gap-1.5" onClick={onCameraCapture} disabled={busy}>
+              <Camera className="size-3.5" />
+              {asset?.source === "camera" ? "Retake" : "Use Camera"}
+            </Button>
+          ) : null}
+          <Button type="button" className="gap-1.5" onClick={() => onSelect(view)} disabled={busy}>
             <Upload className="size-3.5" />
             {asset ? "Replace" : "Upload"}
           </Button>
           {asset ? (
-            <Button type="button" variant="outline" onClick={() => onClear(view)} disabled={busy}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => onClear(view)}
+              disabled={busy}
+              className={cn(supportsCameraCapture ? "sm:col-span-2" : undefined)}
+            >
               Clear
             </Button>
           ) : null}
@@ -240,6 +272,7 @@ export function BodyScanContent() {
   const [isTaskHydrated, setIsTaskHydrated] = useState(false)
   const [isReadingImage, setIsReadingImage] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [isFaceCameraOpen, setIsFaceCameraOpen] = useState(false)
   const [pollAttempt, setPollAttempt] = useState(0)
   const [task, setTask] = useState<BodyScanTask | null>(null)
   const [faceBake, setFaceBake] = useState<FaceBakeState>({ status: "idle" })
@@ -268,21 +301,15 @@ export function BodyScanContent() {
       const parsed = JSON.parse(raw) as BodyScanCaptures
       const nextCaptures: BodyScanCaptures = {}
 
-      if (parsed.front?.dataUrl && parsed.front?.fileName) {
-        nextCaptures.front = parsed.front
-      }
+      const front = normalizeStoredCaptureAsset(parsed.front)
+      const side = normalizeStoredCaptureAsset(parsed.side)
+      const render = normalizeStoredCaptureAsset(parsed.render)
+      const face = normalizeStoredCaptureAsset(parsed.face)
 
-      if (parsed.side?.dataUrl && parsed.side?.fileName) {
-        nextCaptures.side = parsed.side
-      }
-
-      if (parsed.render?.dataUrl && parsed.render?.fileName) {
-        nextCaptures.render = parsed.render
-      }
-
-      if (parsed.face?.dataUrl && parsed.face?.fileName) {
-        nextCaptures.face = parsed.face
-      }
+      if (front) nextCaptures.front = front
+      if (side) nextCaptures.side = side
+      if (render) nextCaptures.render = render
+      if (face) nextCaptures.face = face
 
       setCaptures(nextCaptures)
     } catch {
@@ -452,6 +479,7 @@ export function BodyScanContent() {
         const bakedModelBlob = await requestFaceBakedBodyModel({
           modelUrl: task.modelUrl!,
           faceImageDataUrl: captures.face!.dataUrl,
+          modelMetadata: task.metadata,
         })
 
         if (cancelled) return
@@ -507,6 +535,7 @@ export function BodyScanContent() {
         [pendingUploadSlot]: {
           dataUrl,
           fileName: file.name,
+          source: "upload",
         },
       }))
       if (shouldResetTask) {
@@ -529,6 +558,22 @@ export function BodyScanContent() {
       setTask(null)
       setPollAttempt(0)
     }
+  }
+
+  const handleFaceCameraSaved = (capture: FaceCameraCaptureValue) => {
+    setCaptures((current) => ({
+      ...current,
+      face: {
+        dataUrl: capture.dataUrl,
+        fileName: capture.fileName,
+        source: "camera",
+      },
+    }))
+
+    toast({
+      title: "Face captured",
+      description: "The face source is ready for the derived GLB bake.",
+    })
   }
 
   const resetFlow = () => {
@@ -638,6 +683,11 @@ export function BodyScanContent() {
   return (
     <div className="space-y-6 p-4 md:p-6 lg:p-8">
       <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileSelected} />
+      <FaceCameraCaptureDialog
+        open={isFaceCameraOpen}
+        onOpenChange={setIsFaceCameraOpen}
+        onCapture={handleFaceCameraSaved}
+      />
 
       <section className="grid gap-6 xl:grid-cols-[1.1fr_0.9fr]">
         <Card className="overflow-hidden border-none bg-[linear-gradient(135deg,rgba(228,197,142,0.24),rgba(255,248,235,0.98)_46%,rgba(184,214,196,0.22))] shadow-sm">
@@ -689,7 +739,7 @@ export function BodyScanContent() {
                   {captures.render ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
                 </div>
                 <div className="flex items-center justify-between">
-                  <span>Face photo uploaded</span>
+                  <span>Face source ready</span>
                   {captures.face ? <Check className="size-4 text-primary" /> : <span>Optional</span>}
                 </div>
                 <div className="flex items-center justify-between">
@@ -743,6 +793,7 @@ export function BodyScanContent() {
             asset={captures.front}
             busy={isBusy}
             onSelect={openFilePicker}
+            onCameraCapture={() => setIsFaceCameraOpen(true)}
             onClear={clearCapture}
           />
           <CaptureCard
@@ -750,6 +801,7 @@ export function BodyScanContent() {
             asset={captures.side}
             busy={isBusy}
             onSelect={openFilePicker}
+            onCameraCapture={() => setIsFaceCameraOpen(true)}
             onClear={clearCapture}
           />
           <CaptureCard
@@ -757,6 +809,7 @@ export function BodyScanContent() {
             asset={captures.render}
             busy={isBusy}
             onSelect={openFilePicker}
+            onCameraCapture={() => setIsFaceCameraOpen(true)}
             onClear={clearCapture}
           />
           <CaptureCard
@@ -764,6 +817,7 @@ export function BodyScanContent() {
             asset={captures.face}
             busy={isBusy}
             onSelect={openFilePicker}
+            onCameraCapture={() => setIsFaceCameraOpen(true)}
             onClear={clearCapture}
           />
         </div>
@@ -933,13 +987,13 @@ export function BodyScanContent() {
             <p className="mt-3 text-xs text-muted-foreground">
               {captures.face
                 ? faceBake.status === "processing"
-                  ? "Baking a derived GLB with the uploaded face texture onto the head region."
+                  ? "Baking a derived GLB with the captured face texture onto the head region."
                   : faceBake.status === "ready"
                     ? "The preview is using a derived GLB with the baked face texture."
                     : faceBake.status === "failed"
                       ? faceBake.error ?? "Could not derive a face-textured GLB from this model."
-                      : "Upload a face photo and the app will derive a face-textured GLB once the body model is ready."
-                : "Upload a face photo to derive a new GLB with the face baked onto the head region."}
+                      : "A face source is attached. The app will derive a face-textured GLB once the body model is ready."
+                : "Capture your face with the camera, or upload a straight-on headshot, to derive a face-textured GLB."}
             </p>
           </CardContent>
         </Card>
@@ -986,7 +1040,9 @@ export function BodyScanContent() {
                   <img src={captures.face.dataUrl} alt="Face source" className="aspect-[4/5] w-full object-cover" />
                   <div className="p-3">
                     <p className="text-sm font-medium">Face source</p>
-                    <p className="text-xs text-muted-foreground">{captures.face.fileName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      {captures.face.source === "camera" ? "Captured with the front camera" : captures.face.fileName}
+                    </p>
                   </div>
                 </div>
               ) : null}
