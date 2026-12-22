@@ -6,8 +6,9 @@ export function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+// Only a string stored under one of the keys counts. Returning any nested string
+// would turn, for example, a status into a task ID when the ID is missing.
 export function getNestedString(value: unknown, keys: string[]): string | undefined {
-  if (typeof value === "string" && value.trim()) return value
   if (Array.isArray(value)) {
     for (const entry of value) {
       const resolved = getNestedString(entry, keys)
@@ -55,11 +56,11 @@ export function getNestedRecord(value: unknown, keys: string[]): JsonRecord | un
   return undefined
 }
 
+// Accepts a URL or a file object with one. Browsers load these, so require HTTPS.
 export function getFileUrl(value: unknown): string | undefined {
-  if (typeof value === "string" && value.trim()) return value
-  if (!isRecord(value)) return undefined
-  const url = value.url
-  return typeof url === "string" && url.trim() ? url : undefined
+  const url = isRecord(value) ? value.url : value
+  if (typeof url !== "string") return undefined
+  return URL.parse(url)?.protocol === "https:" ? url.trim() : undefined
 }
 
 export function normalizeTaskStatus(status?: string): NormalizedTaskStatus {
@@ -68,6 +69,6 @@ export function normalizeTaskStatus(status?: string): NormalizedTaskStatus {
   if (["queued", "pending", "submitted", "in_queue"].includes(normalized)) return "queued"
   if (["running", "processing", "in_progress", "executing"].includes(normalized)) return "processing"
   if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
-  if (["failed", "error", "cancelled", "canceled"].includes(normalized)) return "failed"
+  if (["failed", "error", "cancelled", "canceled", "banned", "expired"].includes(normalized)) return "failed"
   return "processing"
 }

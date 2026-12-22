@@ -1,5 +1,11 @@
-const GEMINI_API_BASE_URL = process.env.GEMINI_API_BASE_URL ?? "https://generativelanguage.googleapis.com"
-const DEFAULT_MODEL = process.env.GEMINI_MODEL ?? "gemini-2.5-flash"
+import { isRecord, type JsonRecord } from "./model-providers/shared"
+import { ProviderError, providerBaseUrl, requestJson } from "./model-providers/upstream"
+
+const DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+const DEFAULT_MODEL = "gemini-2.5-flash"
+const REQUEST_TIMEOUT_MS = 60_000
+// Callers request at most 2048 output tokens, so real responses are far smaller.
+const MAX_RESPONSE_BYTES = 1024 * 1024
 
 type InlineImagePart = {
   inlineData: {
@@ -26,19 +32,6 @@ type GenerateContentRequest = {
   }
 }
 
-type GeminiResponse = {
-  candidates?: Array<{
-    content?: {
-      parts?: Array<{
-        text?: string
-      }>
-    }
-  }>
-  error?: {
-    message?: string
-  }
-}
-
 function extractJsonFromText(text: string): string {
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i)
   if (fenced?.[1]) return fenced[1].trim()
@@ -55,12 +48,45 @@ function extractJsonFromText(text: string): string {
   return text
 }
 
-function extractResponseText(payload: GeminiResponse): string {
-  return payload.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("\n") ?? ""
+function parseJsonText(text: string): unknown {
+  for (const candidate of [text, extractJsonFromText(text)]) {
+    try {
+      return JSON.parse(candidate)
+    } catch {
+      // A SyntaxError message quotes model output, so it is not rethrown.
+    }
+  }
+  return undefined
+}
+
+function parseResponse(payload: JsonRecord): object {
+  const feedback = payload.promptFeedback
+  if (isRecord(feedback) && feedback.blockReason) {
+    throw new ProviderError("Gemini", "rejected", { reason: feedback.blockReason })
+  }
+
+  const candidate: unknown = Array.isArray(payload.candidates) ? payload.candidates[0] : undefined
+  if (!isRecord(candidate)) throw new ProviderError("Gemini", "malformed")
+
+  // A safety or policy stop can leave partial text that should not be used.
+  const reason = candidate.finishReason
+  if (reason && !["STOP", "MAX_TOKENS", "FINISH_REASON_UNSPECIFIED"].includes(String(reason))) {
+    throw new ProviderError("Gemini", "rejected", { reason })
+  }
+
+  const parts = isRecord(candidate.content) ? candidate.content.parts : undefined
+  const text = (Array.isArray(parts) ? parts : [])
+    .map((part: unknown) => (isRecord(part) && part.thought !== true && typeof part.text === "string" ? part.text : ""))
+    .join("")
+
+  // Callers read properties from the result, so null and scalars are unusable.
+  const value = parseJsonText(text)
+  if (typeof value !== "object" || value === null) throw new ProviderError("Gemini", "malformed", { reason })
+  return value
 }
 
 export function getGeminiApiKey(): string {
-  const key = process.env.GEMINI_API_KEY
+  const key = process.env.GEMINI_API_KEY?.trim()
   if (!key) {
     throw new Error("Missing GEMINI_API_KEY")
   }
@@ -76,7 +102,8 @@ export async function callGeminiJson<T>(params: {
   model?: string
 }): Promise<T> {
   const apiKey = getGeminiApiKey()
-  const model = params.model ?? DEFAULT_MODEL
+  const baseUrl = providerBaseUrl("GEMINI_API_BASE_URL", process.env.GEMINI_API_BASE_URL || DEFAULT_BASE_URL)
+  const model = params.model ?? (process.env.GEMINI_MODEL || DEFAULT_MODEL)
 
   const parts: ContentPart[] = [{ text: params.prompt }]
   if (params.image) {
@@ -97,30 +124,21 @@ export async function callGeminiJson<T>(params: {
     },
   }
 
-  const response = await fetch(
-    `${GEMINI_API_BASE_URL}/v1beta/models/${model}:generateContent?key=${apiKey}`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(body),
-      cache: "no-store",
-    }
-  )
+  const payload = await requestJson({
+    provider: "Gemini",
+    url: `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    method: "POST",
+    // A header keeps the key out of URLs, which end up in logs and error details.
+    headers: { "x-goog-api-key": apiKey },
+    body,
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    maxBytes: MAX_RESPONSE_BYTES,
+    errorReason: (error) => (isRecord(error.error) ? error.error.status : undefined),
+  })
 
-  const payload = (await response.json()) as GeminiResponse
-  if (!response.ok) {
-    throw new Error(payload.error?.message ?? `Gemini request failed with status ${response.status}`)
-  }
-
-  const text = extractResponseText(payload)
-  if (!text) {
-    throw new Error("Gemini returned an empty response")
-  }
-
-  const jsonText = extractJsonFromText(text)
-  return JSON.parse(jsonText) as T
+  // T describes the prompt's schema. Only the outer object is checked here, so
+  // callers still need to validate its fields.
+  return parseResponse(payload) as T
 }
 
 export function parseDataUrl(dataUrl: string): { mimeType: string; data: string } | null {
