@@ -1,19 +1,20 @@
 # Phase 1 verification
 
-**Local acceptance and independent review passed.** Both apply to the application code and tests at `d460d68435256bd7d40cad18ba038646532727eb`. Later documentation-only commits leave that code and the tests unchanged. Hosted CI, live Firebase and live providers remain unverified.
+**Phase 1 is accepted for local development. It is not production-ready.** The results below are for the application code and tests at `b1644c0f847994c4c91e045b4788f3299dbb0524`. Later documentation-only commits leave both unchanged. Hosted CI results and the review of the final commit are recorded in the pull request. See [deployment blockers](#deployment-blockers).
 
 ## Local acceptance results
 
-| Check | Result at `d460d68` |
+| Check | Result at `b1644c0` |
 | --- | --- |
 | Frozen install | Passed with pnpm 10.32.1. |
 | Typecheck | Passed. |
 | Lint | Passed with 0 errors and 21 warnings. |
-| Unit tests | 177 passed. |
+| Unit tests | 192 passed. |
 | Production build | Passed. |
 | Firebase emulator rule tests | 44 passed. |
 | Production startup checks | All 11 HTTP status assertions matched after the server started. |
 | Playwright | 11 passed and 1 skipped across desktop and mobile Chromium. The saved-model case was skipped on mobile because the closet stage viewer is desktop-only. |
+| Account isolation | 26 passed in desktop Chromium. |
 
 ## Reproduce locally
 
@@ -40,6 +41,12 @@ corepack pnpm exec playwright install --with-deps chromium
 corepack pnpm test:browser
 ```
 
+Run the account isolation suite with Java 25, Chromium and ports 3214, 3215 and 3217 to 3219 available. It starts its own Firestore emulator. Do not run it alongside the development server or the browser suite in the same checkout, because they share build output.
+
+```sh
+corepack pnpm test:accounts
+```
+
 After building, run the Bash script from the credential-free production startup step in the [CI workflow](../.github/workflows/ci.yml) with port 3211 available. It waits for `GET /`, then checks these responses.
 
 | Request | Expected |
@@ -49,13 +56,13 @@ After building, run the Bash script from the credential-free production startup 
 | Anonymous GET on the garment and body model task routes | 401 |
 | `POST /api/scan` with a placeholder bearer token and no server integration configured | 503 |
 
-All three GitHub Actions jobs are expected to pass based on the local run. The jobs cover build and startup checks, emulator rules, and Playwright. Hosted setup, dependency caching and execution are unverified. The workflow references no repository secrets, uses pinned action commits and grants the token read-only repository contents access. An empty browser suite fails the browser job.
+The workflow has four GitHub Actions jobs, covering build and startup checks, emulator rules, the browser suite and account isolation. All four suites pass locally. The workflow references no repository secrets, uses pinned action commits and grants the token read-only repository contents access. An empty browser or account suite fails its job.
 
 ## Browser coverage
 
-The [Playwright suite](../tests/browser/phase1.spec.ts) at `d460d68` covers signed-out item and outfit persistence, route navigation, missing-credential states and the signed-out Live Vision gate. Its desktop model-viewer case seeds a saved model and synthetic GLB in a post-failure state. The signed-out fixture renders that state without exercising an authenticated poll.
+The [Playwright suite](../tests/browser/phase1.spec.ts) at `b1644c0` covers signed-out item and outfit persistence, route navigation, missing-credential states and the signed-out Live Vision gate. Its desktop model-viewer case seeds a saved model and synthetic GLB in a post-failure state. The signed-out fixture renders that state without exercising an authenticated poll.
 
-A separate browser worker reported the checks below on `1c2d669b38f87296bb7444e11a553c68f62c77f3`. Later code changes affected account handling, which was checked again as described under [account isolation](#account-isolation). The rest of this table was not repeated by hand on `d460d68`. The worker used Chromium against the loopback app with the indicated fixtures and mocks.
+A separate browser worker reported the checks below on `1c2d669b38f87296bb7444e11a553c68f62c77f3`. Later code changes affected account handling, which was checked again as described under [account isolation](#account-isolation). The rest of this table was not repeated by hand afterwards. The worker used Chromium against the loopback app with the indicated fixtures and mocks.
 
 | Area | Worker result and setup |
 | --- | --- |
@@ -70,37 +77,49 @@ A separate browser worker reported the checks below on `1c2d669b38f87296bb7444e1
 
 ### Account isolation
 
-A one-off Chromium script ran at `d460d68` with synthetic Firebase accounts and a local Firestore emulator. All 14 scenarios passed with no uncaught page errors. The script is not in this repository, so CI does not repeat it. The [unit tests](../tests/frontend/identity-storage.test.ts) cover the decision helpers, not the mounted provider.
+The [account suite](../tests/account) uses synthetic Firebase accounts, a local Firestore emulator and the unmodified [Firestore rules](../firestore.rules). It fails on uncaught page errors and on any request to a live or billable service. It covers these behaviors:
 
-- A failed cloud read followed by an edit sent no closet write. A retry loaded the cloud closet, and the next edit was saved.
-- A save attempted while sync was paused kept the draft and started no upload or 3D job.
-- A late read for one account did not change or write another account's closet.
-- Live captures, body-scan photos and scan tasks stayed separate across sign-out and account switches. Signed-out media moved to the account only where it had none, and stayed in place when storage was full.
-- Late style-check, scan submission, polling, upload and face-bake results were discarded after a switch.
+- **Cloud sync.** Nothing is written to a cloud closet until it has been read successfully in that session. A failed read keeps scan drafts, starts no upload or 3D job, and can be retried. Late reads do not reach another account.
+- **Wardrobe import.** The first import into an account without a closet clears the local copy once Firestore confirms it. A refused import keeps the local copy and can be retried. An import interrupted after the commit is finished by the same account and is not given to another one. Signing in again neither duplicates nor overwrites. Signing out returns to a separate local wardrobe.
+- **Captured media.** Live captures, body-scan photos and scan tasks are stored per account. Media saved without an account is never moved automatically. The signed-in user can add it, leave it or delete it after confirming.
+- **Late results.** Style-check, scan submission, polling, upload and face-bake results are discarded after an account switch.
+
+The [unit tests](../tests/frontend/identity-storage.test.ts) add claim, fingerprint and storage failure cases.
+
+One test delays a Firestore SDK function in the served development bundle, because the network cannot produce that ordering. It fails if the function cannot be found. Sign-in itself is simulated through stored auth state.
 
 ## Independent review
 
-A separate model reviewed the source read-only, without running it.
+Reviews were made by a separate model, read-only, without running the code.
 
 | Commit | Scope | Result |
 | --- | --- | --- |
 | `43ca8a1` | All Phase 1 changes | Accepted, no blocking findings. Two account-data findings were then confirmed and treated as blocking. |
 | `d460d68` | The fixes for those findings | Accepted, no blocking findings. |
+| Final commit | Wardrobe import, media consent and the account suite | Recorded in the pull request. |
 
-The fixes stop a failed cloud read from leading to an overwrite of the saved closet, stop late results from crossing accounts, and store captured media per account.
+## Known limitations
 
-Accepted for local use:
+- An import whose result cannot be confirmed leaves the wardrobe in the browser, with a notice, until the original account signs in again or someone clears it in Settings.
+- Automatic import needs Web Locks and Web Crypto, which browsers provide only on HTTPS or localhost. Elsewhere, an account without a closet sees a sync error while a local wardrobe is waiting.
+- While a cloud read has failed, the closet page shows an empty wardrobe below the sync warning.
+- Sign-out is unavailable while the closet is loading.
+- Adding media to an account while a scan page is open resets that page's view.
 
-- Captured media saved before per-account storage has no recorded owner. It stays in signed-out storage and moves to the next account that signs in from a signed-out session. Clear it in Settings if the browser is shared.
-- Importing the signed-out closet leaves the local copy in place, so a second new account on the same browser imports it too.
-- Sign-out is unavailable while the closet is loading. Dismissing a live capture does nothing while sync is paused.
+## Deployment blockers
 
-Resolve before any deployment:
+Resolve these before exposing the app publicly:
 
-- Add a rate limit and an origin or ownership check to the public asset proxy.
-- Restrict the Gemini and Fal base URLs to approved hosts, and check the hosts of extra asset links returned by providers.
-- Add a timeout to the Live token request, and cleanup for ownership and quota records.
-- If saving the ownership record fails after a provider accepts a task, the task can be billed without being returned to the user.
+- Rate and access limits on the public asset proxy.
+- Approved-host restrictions for the Gemini and Fal base URLs.
+- Approved-host restrictions on additional model URLs returned by providers.
+- A timeout on Gemini Live token requests.
+- Cleanup of expired ownership and quota records.
+- Recovery for 3D jobs that a provider accepts and bills but whose ownership record fails to save.
+- Verification against live Firebase and real Google sign-in.
+- Verification with real cameras and microphones.
+- Verification of live Gemini, Tripo and Fal integrations.
+- Confirmation of the reported [Tripo V2 retirement](provider-verification.md#known-provider-changes) and a possible move to V3.
 
 ## Acceptance against the plan
 
@@ -114,7 +133,7 @@ Resolve before any deployment:
 | Browser regression tests and signed-out persistence | Passed for the cases exercised. The [suite](../tests/browser/phase1.spec.ts) verifies item and outfit persistence after reload. |
 | Bounded asset handling | [Asset tests](../tests/assets/asset-policy.test.ts) cover host, redirects, response type, size, timeout and range handling with mocked fetch. The [face-bake route tests](../tests/backend/models.test.ts) cover ownership and provider model selection. |
 | Live provider and credential-dependent checks | Open. Hosted CI, live Firebase Admin and IAM, Firebase rule deployment and sync, real Google sign-in, real camera and microphone hardware, Gemini REST and Live, Tripo, Fal and live provider asset URLs remain unverified. See [provider verification](provider-verification.md#known-provider-changes) for upstream compatibility concerns. |
-| Independent exact-commit review | Passed for `d460d68`. See [independent review](#independent-review). |
+| Independent exact-commit review | See [independent review](#independent-review). |
 
 ## Disposition of earlier findings
 

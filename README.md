@@ -2,7 +2,7 @@
 
 Closet Copilot is an experimental AI wardrobe and personal styling app. It tracks clothing and outfits, recommends combinations from the closet, and runs photo-based style checks. Optional integrations add a live camera and voice stylist, garment and body reconstruction, and face-textured GLB previews.
 
-> **Phase 1 passed local acceptance and independent review.** The browser sends Firebase ID tokens on signed-in provider requests. The local checks covered signed-out workflows and mocked integration behavior. Live Firebase and provider workflows remain unverified. Nothing here is deployed, and the app is not ready to be exposed publicly. See [Phase 1 verification](docs/phase-1-verification.md).
+> **Phase 1 is accepted for local development only.** The browser sends Firebase ID tokens on signed-in provider requests. The local checks covered signed-out workflows and mocked integration behavior. Live Firebase and provider workflows remain unverified. Nothing here is deployed, and the app is not production-ready. See the [deployment blockers](docs/phase-1-verification.md#deployment-blockers) and [Phase 1 verification](docs/phase-1-verification.md).
 
 ## Prerequisites
 
