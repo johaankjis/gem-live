@@ -1,7 +1,9 @@
 import { z } from "zod"
 import { callGeminiJson } from "@/lib/server/gemini"
+import { isRecord } from "@/lib/server/model-providers/shared"
 import { geminiConfigured, requireUser } from "@/lib/server/security/firebase"
-import { failure, json, readBody } from "@/lib/server/security/http"
+import { ApiError, failure, json, readBody } from "@/lib/server/security/http"
+import { analysisScore, analysisText, analysisTextList } from "@/lib/server/security/image-analysis"
 import { imageBodyLimit, imageSource, validateImage } from "@/lib/server/security/images"
 import { reserve } from "@/lib/server/security/usage"
 
@@ -11,25 +13,8 @@ const schema = z.object({
   weather: z.string().trim().min(1).max(256).optional(),
 }).strict()
 
-type Alternative = {
-  name: string
-  reason: string
-}
-
-type StyleCheckResult = {
-  scores: {
-    overall: number
-    fit: number
-    colorHarmony: number
-    occasionMatch: number
-    weatherApprop: number
-  }
-  recommendations: string[]
-  alternatives: Alternative[]
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value))
+function styleScore(value: unknown) {
+  return analysisScore(value, 100, 70)
 }
 
 export async function POST(request: Request) {
@@ -42,7 +27,7 @@ export async function POST(request: Request) {
     const occasion = body.occasion ?? "Business Casual"
     const weather = body.weather ?? "Mild"
 
-    const aiResponse = await callGeminiJson<StyleCheckResult>({
+    const aiResponse = await callGeminiJson<unknown>({
       prompt: [
         "You are a practical personal stylist.",
         `Analyze the outfit for occasion: ${occasion}.`,
@@ -57,27 +42,31 @@ export async function POST(request: Request) {
       maxOutputTokens: 1400,
     })
 
+    if (!isRecord(aiResponse) || !isRecord(aiResponse.scores)) throw new ApiError(502)
     const scores = {
-      overall: clamp(Number(aiResponse.scores?.overall ?? 70), 1, 100),
-      fit: clamp(Number(aiResponse.scores?.fit ?? 70), 1, 100),
-      colorHarmony: clamp(Number(aiResponse.scores?.colorHarmony ?? 70), 1, 100),
-      occasionMatch: clamp(Number(aiResponse.scores?.occasionMatch ?? 70), 1, 100),
-      weatherApprop: clamp(Number(aiResponse.scores?.weatherApprop ?? 70), 1, 100),
+      overall: styleScore(aiResponse.scores.overall),
+      fit: styleScore(aiResponse.scores.fit),
+      colorHarmony: styleScore(aiResponse.scores.colorHarmony),
+      occasionMatch: styleScore(aiResponse.scores.occasionMatch),
+      weatherApprop: styleScore(aiResponse.scores.weatherApprop),
     }
 
-    const recommendations = Array.isArray(aiResponse.recommendations)
-      ? aiResponse.recommendations.map((entry) => `${entry}`.trim()).filter(Boolean).slice(0, 5)
-      : []
+    const recommendations = analysisTextList(aiResponse.recommendations, 5)
+    const alternatives = []
+    if (Array.isArray(aiResponse.alternatives)) {
+      for (const alt of aiResponse.alternatives) {
+        if (!isRecord(alt)) continue
+        const reason = analysisText(alt.reason)
+        const name = alt.name == null && reason ? "Alternative item" : analysisText(alt.name)
+        if (!name) continue
 
-    const alternatives = Array.isArray(aiResponse.alternatives)
-      ? aiResponse.alternatives
-          .map((alt) => ({
-            name: `${alt.name ?? "Alternative item"}`.trim(),
-            reason: `${alt.reason ?? "Improves outfit balance"}`.trim(),
-          }))
-          .filter((alt) => alt.name.length > 0)
-          .slice(0, 4)
-      : []
+        alternatives.push({
+          name,
+          reason: reason || "Improves outfit balance",
+        })
+        if (alternatives.length === 4) break
+      }
+    }
 
     return json({ scores, recommendations, alternatives })
   } catch (error) {

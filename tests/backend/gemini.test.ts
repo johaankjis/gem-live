@@ -13,6 +13,10 @@ import { mockAdmin, png, request, setEnv } from "./fixtures"
 const image = { imageDataUrl: png }
 const input = { items: wardrobe, weather: clearWeather, occasion: "Casual" }
 
+function geminiResponse(text: string) {
+  return Response.json({ candidates: [{ content: { parts: [{ text }] } }] })
+}
+
 function setup(t: TestContext, respond: () => Promise<Response> = async () => { throw new Error("private detail") }) {
   const admin = mockAdmin(t)
   setEnv(t, "GEMINI_API_KEY", "dummy")
@@ -86,7 +90,7 @@ test("verified scan, style, legacy live and single-use token requests reach mock
       scores: { overall: 85 },
       assistantMessage: "Pair it with jeans.",
     })
-    return Response.json({ candidates: [{ content: { parts: [{ text }] } }] })
+    return geminiResponse(text)
   })
   assert.equal((await (await scan(request(image))).json()).items[0].name, "Shirt")
   assert.equal((await (await style(request(image))).json()).scores.overall, 85)
@@ -98,6 +102,101 @@ test("verified scan, style, legacy live and single-use token requests reach mock
   assert.equal(mint.mock.calls[0].arguments[0].config.uses, 1)
   assert.equal(fetch.mock.callCount(), 3)
   assert.equal(docs.size, 4)
+})
+
+test("scan keeps usable items, normalizes categories and defaults malformed fields", async (t) => {
+  setup(t, async () => geminiResponse(JSON.stringify({
+    imageAccepted: true,
+    items: [
+      { name: " Tee ", category: " shirt ", color: " Navy ", material: " Cotton ", warmth: 0, formality: 12,
+        confidence: 89, tags: [" soft ", null, {}, "", 12, "blue", "a", "b", "c", "d", "extra"] },
+      null, "garbage", { name: "No category" }, { name: "Boot", category: [] },
+      { name: 3, category: "Tops" }, { name: "  ", category: "Tops" }, { name: "Hat", category: " " },
+      { name: "Boots", category: "boots", color: {}, material: false, tags: "leather",
+        warmth: "hot", formality: true, confidence: [100] },
+    ],
+  })))
+  const response = await scan(request(image))
+  assert.equal(response.status, 200)
+  const { imageAccepted, items } = await response.json()
+  assert.equal(imageAccepted, true)
+  assert.equal(items.length, 2)
+  assert.match(items[0].id, /^detected-\d+-0$/)
+  assert.match(items[1].id, /^detected-\d+-1$/)
+  assert.deepEqual(items, [
+    { id: items[0].id, name: "Tee", category: "Tops", color: "Navy", material: "Cotton", warmth: 1, formality: 10,
+      confidence: 89, tags: ["soft", "blue", "a", "b", "c", "d"], approved: true },
+    { id: items[1].id, name: "Boots", category: "Shoes", color: "Unknown", material: "Unknown", warmth: 5,
+      formality: 5, confidence: 65, tags: [], approved: true },
+  ])
+})
+
+test("scan honors explicit rejections and accepts an empty detection list", async (t) => {
+  let result: unknown
+  setup(t, async () => geminiResponse(JSON.stringify(result)))
+  for (const [reason, expected] of [
+    [" Person present ", "Person present"],
+    [{}, "Use a flat lay or hanger photo with the clothing item by itself."],
+  ]) {
+    result = { imageAccepted: false, rejectionReason: reason, items: [{ name: "Tee", category: "Top" }] }
+    assert.deepEqual(await (await scan(request(image))).json(), { imageAccepted: false, rejectionReason: expected, items: [] })
+  }
+  result = { items: [] }
+  assert.deepEqual(await (await scan(request(image))).json(), { imageAccepted: true, items: [] })
+})
+
+test("style filters unusable suggestions before applying limits and preserves score defaults", async (t) => {
+  setup(t, async () => geminiResponse(JSON.stringify({
+    scores: { overall: 85, fit: -1, colorHarmony: 101, occasionMatch: "bad", weatherApprop: false },
+    recommendations: [null, {}, " ", 42, " Layer up ", "B", "C", "D", "E", "extra"],
+    alternatives: [null, 42, {}, { name: [] }, { name: " " }, { name: " Coat ", reason: " Warmth " },
+      { name: "Boots" }, { reason: "More color" }, { name: "Scarf" }, { name: "extra" }],
+  })))
+  const response = await style(request(image))
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), {
+    scores: { overall: 85, fit: 1, colorHarmony: 100, occasionMatch: 70, weatherApprop: 70 },
+    recommendations: ["Layer up", "B", "C", "D", "E"],
+    alternatives: [
+      { name: "Coat", reason: "Warmth" },
+      { name: "Boots", reason: "Improves outfit balance" },
+      { name: "Alternative item", reason: "More color" },
+      { name: "Scarf", reason: "Improves outfit balance" },
+    ],
+  })
+})
+
+test("scan and style default overflowing JSON numbers and malformed scores without coercion", async (t) => {
+  // JSON.stringify would replace infinities with null before they reached the routes.
+  setup(t, async () => geminiResponse(`{
+    "items":[{"name":"Hat","category":"Accessories","warmth":1e999,"formality":-1e999,"confidence":1e999}],
+    "scores":{"overall":1e999,"fit":-1e999,"colorHarmony":{},"occasionMatch":[90]},
+    "recommendations":{},"alternatives":"bad"
+  }`))
+  const [item] = (await (await scan(request(image))).json()).items
+  assert.deepEqual([item.warmth, item.formality, item.confidence], [5, 5, 65])
+  assert.deepEqual(await (await style(request(image))).json(), {
+    scores: { overall: 70, fit: 70, colorHarmony: 70, occasionMatch: 70, weatherApprop: 70 },
+    recommendations: [], alternatives: [],
+  })
+})
+
+test("unusable scan and style results return sanitized provider failures after quota", async (t) => {
+  let result: unknown
+  const { docs, fetch } = setup(t, async () => geminiResponse(JSON.stringify(result)))
+  const cases = [
+    [scan, [[], {}, { items: "private detail" }, { imageAccepted: "false", items: [] }, { items: [null, {}] }]],
+    [style, [[], {}, { scores: "private detail" }, { scores: [] }, { scores: null }]],
+  ] as const
+  for (const [route, results] of cases) {
+    for (result of results) {
+      const response = await route(request(image))
+      assert.equal(response.status, 502)
+      assert.deepEqual(await response.json(), { error: "Provider request failed" })
+    }
+  }
+  assert.equal(fetch.mock.callCount(), 10)
+  assert.deepEqual([...docs.values()].map((doc) => doc.dayCount), [5, 5])
 })
 
 test("provider failures are sanitized and legacy live still falls back", async (t) => {
