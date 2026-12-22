@@ -151,6 +151,7 @@ export function ScanContent() {
   const {
     items,
     liveCaptures,
+    canEditCloset,
     addItems,
     updateItem,
     removeLiveCapture,
@@ -423,6 +424,15 @@ export function ScanContent() {
       toast({
         title: "Missing details",
         description: "Enter an item name and category before saving.",
+      })
+      return
+    }
+
+    // Keep the draft and start no paid 3D job for an item the closet cannot store.
+    if (!canEditCloset()) {
+      toast({
+        title: "Item not saved",
+        description: "Your closet has not loaded. Keep this draft open and try again once closet sync is working.",
       })
       return
     }

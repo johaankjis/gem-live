@@ -112,6 +112,7 @@ type ClosetCopilotContextValue = {
   user: AuthUser | null
   authReady: boolean
   isIdentityCurrent: () => boolean
+  canEditCloset: () => boolean
   storageHydrated: boolean
   isSyncing: boolean
   isFirebaseConfigured: boolean
@@ -603,6 +604,7 @@ function ClosetIdentityProvider({
       storageHydrated: hydrated,
       isSyncing,
       isIdentityCurrent,
+      canEditCloset,
       isFirebaseConfigured,
       addItems,
       updateItem,
@@ -629,6 +631,7 @@ function ClosetIdentityProvider({
       hydrated,
       isSyncing,
       isIdentityCurrent,
+      canEditCloset,
       addItems,
       updateItem,
       removeItem,
