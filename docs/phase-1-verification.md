@@ -1,16 +1,23 @@
 # Phase 1 verification
 
-Status on 2026-12-22: **not accepted.** This records what was checked from the documentation and CI worker's tree. Frontend, provider-adapter, asset-proxy and browser-test work was not in it. Integrated verification must be repeated on the final SHA.
+**Local acceptance passed. Independent exact-commit review is pending.** The local acceptance results are for the integrated application code and tests at `f1f060118d853789e7ce7a1d00613f2214b7a15c`. Later documentation-only commits leave that code and the tests unchanged.
 
-## What was checked
+## Local acceptance results
 
-Application code is the integration base `69fec9ccbbf4e76880817f1b32af460bcc289264`. The change that adds this file touches only `README.md`, `.env.example`, `.github/workflows/ci.yml` and this document.
+| Check | Result at `f1f0601` |
+| --- | --- |
+| Frozen install | Passed with pnpm 10.32.1. |
+| Typecheck | Passed. |
+| Lint | Passed with 0 errors and 21 warnings. |
+| Unit tests | 169 passed. |
+| Production build | Passed. |
+| Firebase emulator rule tests | 44 passed. |
+| Production startup checks | All 11 HTTP status assertions matched after the server started. |
+| Playwright | 11 passed and 1 skipped across desktop and mobile Chromium. The saved-model case was skipped on mobile because the closet stage viewer is desktop-only. |
 
-The plan and rules references are [phase-1-plan.md](phase-1-plan.md) and [firebase-security.md](firebase-security.md). Environment and integration behavior is in the [README](../README.md).
+## Reproduce locally
 
-## Reproduce
-
-Use a fresh clone or worktree with no `.env.local`, in a shell without integration keys or `GOOGLE_APPLICATION_CREDENTIALS`. Next.js loads `.env.local` during build and start, which would make these checks use your configuration. Node 24 and pnpm 10.32.1 are required.
+Use Node 24 and pnpm 10.32.1 in a fresh checkout without local environment files, integration keys or `GOOGLE_APPLICATION_CREDENTIALS`. Next.js reads local configuration during build and startup.
 
 ```sh
 corepack pnpm install --frozen-lockfile
@@ -20,108 +27,74 @@ corepack pnpm test
 corepack pnpm build
 ```
 
-Rule tests need Java 25 or newer on `PATH` and free ports 8080, 9199, 4400, 4500 and 9150:
+Run the rule suite with Java 25 or newer on `PATH` and the emulator ports available. See [Firebase emulator setup](firebase-security.md#run-the-rule-tests).
 
 ```sh
 corepack pnpm test:rules
 ```
 
-Browser tests need Chromium and free port 3210:
+Run the browser suite with Chromium and port 3210 available. The [Playwright configuration](../playwright.config.ts) starts a local development server with integration keys blanked.
 
 ```sh
 corepack pnpm exec playwright install --with-deps chromium
 corepack pnpm test:browser
 ```
 
-The production startup checks are the step named "Credential-free production startup checks" in [`ci.yml`](../.github/workflows/ci.yml). After `pnpm build`, its script runs in Bash from the repository root with port 3211 free. It starts `next start` and asserts these statuses:
+After building, run the Bash script from the credential-free production startup step in the [CI workflow](../.github/workflows/ci.yml) with port 3211 available. It waits for `GET /`, then checks these responses.
 
-| Request, with no integration configured | Expected |
+| Request | Expected |
 | --- | --- |
-| `GET /` (readiness) | Below 400 |
-| `POST /api/recommend` and `/api/live` with `{}` | 200 |
-| `POST` to scan, style check, Live token, both model routes and face texture without a token | 401 |
-| `GET` on both model routes with a task ID and no token | 401 |
-| `POST /api/scan` with a bearer token | 503 |
+| Signed-out `POST /api/recommend` and `POST /api/live` with `{}` | 200 |
+| Anonymous POST to scan, style check, Live token, garment model, body model and face texture | 401 |
+| Anonymous GET on the garment and body model task routes | 401 |
+| `POST /api/scan` with a placeholder bearer token and no server integration configured | 503 |
 
-## Results
+All three GitHub Actions jobs are expected to pass based on the local run. The jobs cover build and startup checks, emulator rules, and Playwright. Hosted setup, dependency caching and execution are unverified. The workflow references no repository secrets, uses pinned action commits and grants the token read-only repository contents access. An empty browser suite fails the browser job.
 
-Run locally on Linux x86_64 (Debian 12) with Node 24.22.2 and pnpm 10.32.1.
+## Browser coverage
 
-| Check | Result |
+The [Playwright suite](../tests/browser/phase1.spec.ts) at `f1f0601` covers signed-out item and outfit persistence, route navigation, missing-credential states and the signed-out Live Vision gate. Its desktop model-viewer case seeds a saved model and synthetic GLB in a post-failure state. The signed-out fixture renders that state without exercising an authenticated poll.
+
+A separate browser worker reported the checks below on `1c2d669b38f87296bb7444e11a553c68f62c77f3`. The diff to `f1f0601` adds only the Playwright spec and its synthetic fixture. The worker used Chromium against the loopback app with the indicated fixtures and mocks.
+
+| Area | Worker result and setup |
 | --- | --- |
-| Frozen install | Passed. |
-| Typecheck | Passed. |
-| Lint | Passed with 0 errors and 29 warnings. |
-| Unit tests | 29 of 29 passed. |
-| Production build | Passed. |
-| Production startup checks | All 11 status assertions passed, plus the readiness request. |
-| Firebase emulator rule tests (Temurin 25.0.5.1) | 44 of 44 passed. |
-| Workflow validation (actionlint 1.7.12 with shellcheck 0.12.0) | No findings. |
-| Pinned `pnpm/action-setup` commit, run outside GitHub | Selected pnpm 10.32.1; frozen install left the lockfile unchanged. |
-| Browser tests | **Failed: "No tests found".** `tests/browser/` does not exist on this base. |
-
-## Not verified
-
-- **Hosted CI.** The workflow has not run on GitHub. Runner setup, `actions/setup-node`, `actions/setup-java`, dependency caching and `playwright install --with-deps` are unexercised.
-- **Browser behavior.** No browser test ran. The machine used here also lacks Chromium's system libraries, so none could.
-- **Live providers.** No call was made to Gemini, Tripo or Fal.
-- **A real Firebase project.** ADC, token verification and revocation checks, the IAM roles named in the README, API enablement and rule deployment are untested.
-- **Quotas and ownership against Firestore.** Unit tests cover them with an in-memory substitute. Rule tests cover browser access only, not the server's transactions.
-- **Interactive paths.** Google sign-in, camera, microphone, Live sessions and 3D viewing.
-
-## Expected CI state
-
-The workflow has three independent jobs.
-
-| Job | Runs | State on this base |
-| --- | --- | --- |
-| Typecheck, lint, unit tests and build | Frozen install, checks, build, startup checks | Expected to pass, from the local results. |
-| Firebase emulator rules | `pnpm test:rules` on Java 25 | Expected to pass, from the local results. |
-| Browser tests | `pnpm test:browser` | **Expected to fail** until the browser specs are merged. |
-
-The browser job deliberately does not pass `--pass-with-no-tests`. A missing or empty suite must block final acceptance.
-
-No job reads a repository secret. Actions are pinned to release commits, and the workflow token is read-only.
+| Dashboard, navigation and mobile drawer | **Pass.** Credential-free loopback app on desktop and mobile Chromium, including the local-mode dashboard, desktop sidebar, mobile navigation and item drawer. |
+| Closet and outfits | **Pass.** Synthetic upload and seeded items covered item persistence, filtering, sorting, selection and removal. Signed-out recommendations ran locally. Saved outfits and wear history survived reload. |
+| Authentication and error states | **Pass.** Signed-out style check and body generation made no provider API request. Mocked sign-in showed bearer headers and 401, 429 and 503 states for style check and recommendations. The latter kept local recommendations visible. |
+| Live Vision | **Pass.** Signed-out startup requested neither media nor a token. Mocked sign-in and synthetic video showed track cleanup after token failure and during navigation away while media acquisition was pending. |
+| Body Scan and face dialog | **Pass.** Synthetic upload persisted. Simulated camera denial showed an alert. Synthetic video exercised desktop and mobile dialog controls and track cleanup after capture, dismissal and navigation. |
+| Saved models and viewer | **Pass.** Mocked Tripo refresh failures preserved the saved model and displayed an error. A mocked Fal 404 preserved the body model. Real browser rendering with a synthetic GLB and mocked asset responses showed loading, ready and error states. |
+| Hydration and console | **Pass in production. Intermittent development warning remains open.** The worker reported no unhandled page errors and no production hydration mismatches. Direct development loads of `/outfits` and `/settings` intermittently logged a Radix hydration mismatch. The production run reported a Vercel Analytics script 404 outside Vercel. |
+| Google OAuth, live Firebase, hardware media and live providers | **Not tested.** The credential-free run used mock authentication, synthetic media and controlled responses. |
 
 ## Acceptance against the plan
 
 | Plan item | Status |
 | --- | --- |
-| Frozen install, typecheck, lint, unit tests, build | Passed locally on the base application code. |
-| Firebase emulator rule tests | Passed locally. |
-| Credential-free production startup | Passed locally. |
-| Protected endpoint failures | Passed for anonymous and unconfigured cases; invalid tokens covered by unit tests with a substitute verifier. |
-| Ownership isolation and quotas | Unit tests with substitutes only. |
-| Browser regression tests | Pending: specs not merged. |
-| Signed-out local persistence | Pending: needs a browser. |
-| Bounded asset handling | Pending: asset proxy and downloader work not merged. |
-| Live provider and credential-dependent checks | Not run. |
-| Final exact-SHA independent review | Pending. |
+| Frozen install, typecheck, lint, unit tests and build | Passed locally. See the acceptance results above. |
+| Firebase emulator rules | Passed locally. [Rule tests](../tests/firebase) cover client closet and source-image access plus denial of browser access to server records. |
+| Credential-free production startup | Passed locally for the requests in the [CI workflow](../.github/workflows/ci.yml). |
+| Protected endpoint failures | Local production checks cover anonymous and unconfigured cases. [Backend tests](../tests/backend) cover invalid identities with a substitute verifier. |
+| Ownership isolation and quotas | [Server code](../lib/server/security/usage.ts) checks ownership and updates quotas transactionally. [Backend tests](../tests/backend) cover owner isolation, quotas and storage failures with substitutes. Live Firestore transactions remain unverified. |
+| Browser regression tests and signed-out persistence | Passed for the cases exercised. The [suite](../tests/browser/phase1.spec.ts) verifies item and outfit persistence after reload. |
+| Bounded asset handling | [Asset tests](../tests/assets/asset-policy.test.ts) cover host, redirects, response type, size, timeout and range handling with mocked fetch. The [face-bake route tests](../tests/backend/models.test.ts) cover ownership and provider model selection. |
+| Live provider and credential-dependent checks | Open. Hosted CI, live Firebase Admin and IAM, Firebase rule deployment and sync, real Google sign-in, real camera and microphone hardware, Gemini REST and Live, Tripo, Fal and live provider asset URLs remain unverified. See [provider verification](provider-verification.md#known-provider-changes) for upstream compatibility concerns. |
+| Independent exact-commit review | Pending. See the [Phase 1 plan](phase-1-plan.md#acceptance). |
 
-## Pending integrated verification
+## Disposition of earlier findings
 
-These come from reading the base code, not from running it in a browser. Confirm each is resolved or accepted on the integrated SHA.
-
-**Frontend**
-
-- No client request carries an ID token (`components/`, `lib/client/`).
-- A failed Tripo poll replaces the item's `model3d` record without `modelUrl`, `thumbnailUrl` or `previewUrl`, and the change is saved (`components/closet/closet-stage-panel.tsx`, `components/closet/item-detail-drawer.tsx`). The closet page selects its first item automatically, so this needs no click. A later successful poll can restore an owned task's links. A task with no ownership record always returns 404.
-- The scan page uploads to `wardrobe-source-images/{itemId}.jpg` and does not resize images (`components/scan/scan-content.tsx`).
-- The dashboard posts whole items, including photo data URLs, to `/api/recommend`.
-- The UI has no sign-in, quota or unavailable states for 401, 429 and 503.
-- No UI calls `/api/scan` or `/api/live`.
-
-**Provider adapters**
-
-- Request timeouts, retries and sanitized errors. Operational limits are expected in `docs/provider-verification.md`, which was not on this base.
-- The `TRIPO_API_BASE_URL` host check accepts any hostname containing `tripo3d.ai`. `GEMINI_API_BASE_URL` and `FAL_QUEUE_BASE_URL` have no host check. Provider keys are sent to these hosts.
-
-**Asset handling**
-
-- `/api/wardrobe/model/asset` has no authentication, has an incomplete host blocklist, follows redirects and does not bound response size.
-- The face-bake download follows redirects and reads the whole response into memory.
-
-**Operations**
-
-- Live tokens are single-use and time-limited but not restricted to a model or configuration.
-- Ownership and quota documents have no retention policy.
+| Finding | Disposition |
+| --- | --- |
+| Client ID tokens | **Resolved.** Signed-in provider calls use the [authenticated fetch helper](../lib/client/api-auth.ts), which puts Firebase ID tokens in same-origin request headers. |
+| Failed Tripo polls overwrite saved assets | **Resolved.** The [refresh hook](../components/closet/use-garment-model-refresh.ts) reports request failures without rewriting saved assets. The [task merge](../lib/client/model-task.ts) retains saved URLs and ready status on unsuccessful refreshes. Tasks without ownership still return 404 and require regeneration. |
+| Flat uploads and unbounded source photos | **Resolved.** The [scan UI](../components/scan/scan-content.tsx) prepares a JPEG for the [per-user Storage path](../lib/firebase/client.ts). The [upload helper](../lib/client/media-storage.ts) keeps JPEGs within the byte limit and compresses or downsizes as needed, rejecting results that remain too large. Live Storage upload remains unverified. |
+| Recommendation payload includes photos | **Resolved.** The [dashboard](../components/dashboard/dashboard-content.tsx) clears the image field and omits source and model fields before posting. |
+| Missing 401, 429 and 503 states | **Resolved.** [Client error handling](../lib/client/api-auth.ts) maps these statuses to sign-in, quota and unavailable states. The dashboard retains local recommendations. |
+| No UI calls to `/api/scan` or `/api/live` | **Open for AI scan classification.** The [scan UI](../components/scan/scan-content.tsx) uses manual entry. The [legacy live text endpoint](../app/api/live/route.ts) remains API-only. Live Vision uses the [Live token endpoint and session client](../lib/client/gemini-live.ts). |
+| Provider timeouts, retry behavior and sanitized errors | **Resolved for REST adapters.** [Upstream requests](../lib/server/model-providers/upstream.ts) use deadlines, response caps and controlled errors. Automatic retries are disabled. A timed-out creation can still be billed. [Provider limits and methods](provider-verification.md#limits) |
+| Provider base URL validation | **Resolved for Tripo.** The [Tripo adapter](../lib/server/model-providers/tripo-garment.ts) requires the provider domain or a subdomain. **Open for Gemini and Fal origin allowlists.** Their [shared URL check](../lib/server/model-providers/upstream.ts) requires HTTPS or loopback HTTP, and the server sends keys to the configured origins. |
+| Asset proxy authentication and fetch bounds | **Bounds resolved. Public access remains open.** The [proxy](../app/api/wardrobe/model/asset/route.ts) uses the [shared asset policy](../lib/server/asset-policy.ts) for exact HTTPS hosts, redirect revalidation and time and byte bounds. It sends private, no-store responses. The route still accepts approved URLs without sign-in or a task ownership check to support saved previews in local mode. |
+| Face-bake downloads | **Resolved for fetch bounds.** The [face-bake route](../app/api/body-scan/model/face-texture/route.ts) resolves the owner's task. The [baker](../lib/server/body-model-face-bake.ts) buffers the model under the shared download limits, including redirect checks. |
+| Live token scope | **Open.** The [token route](../app/api/gemini/live-token/route.ts) limits tokens to one use and sets expiry times. It does not bind them to a model or session configuration. |
+| Ownership and quota retention | **Open.** [Firestore records](../lib/server/security/usage.ts) have no automatic cleanup. Quota windows reset logically, with one record per user and operation. |

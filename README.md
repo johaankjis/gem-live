@@ -2,7 +2,7 @@
 
 Closet Copilot is an experimental AI wardrobe and personal styling app. It tracks clothing and outfits, recommends combinations from the closet, and runs photo-based style checks. Optional integrations add a live camera and voice stylist, garment and body reconstruction, and face-textured GLB previews.
 
-> **Phase 1 is partly integrated.** The backend now requires a verified Firebase identity for paid provider work, but the browser UI does not send one yet. Today only local mode works from end to end: style check, Live sessions and 3D generation fail from the UI even when configured. Read [Known gaps](#known-gaps-pending-integrated-verification) before you connect real accounts or existing data. Verification evidence is in [docs/phase-1-verification.md](docs/phase-1-verification.md). Nothing here is deployed, and the app is not ready to be exposed publicly.
+> **Phase 1 passed local acceptance. Independent exact-commit review is pending.** The browser sends Firebase ID tokens on signed-in provider requests. The local checks covered signed-out workflows and mocked integration behavior. Live Firebase and provider workflows remain unverified. See [Phase 1 verification](docs/phase-1-verification.md).
 
 ## Prerequisites
 
@@ -83,7 +83,7 @@ Browser clients must send `Authorization: Bearer <Firebase ID token>`. The serve
 | `POST /api/body-scan/model` (Fal) | Required | 2 / 5 |
 | `GET` on both model routes | Required, task owner | 60 / 3000, shared |
 | `POST /api/body-scan/model/face-texture` | Required, task owner | 3 / 20 |
-| `GET /api/wardrobe/model/asset` | **None yet** | None |
+| `GET /api/wardrobe/model/asset` | Public, approved asset URLs only | None |
 
 **Local fallback.** `recommend` and `live` answer locally, without calling a provider, when there is no `Authorization` header or when Gemini or Firebase Admin is unconfigured. With a token and both configured, the caller gets 401 for a bad token, 429 over quota and 503 if verification or the quota store fails. These cases do not fall back. A Gemini failure after admission does.
 
@@ -121,9 +121,9 @@ Use non-sensitive photos until access, provider retention and consent have been 
 | Live captures and body scan captures | Browser `localStorage`, even when signed in. Signing out does not clear them. |
 | Signed-in closet and outfits, including item photos | Firestore. On first sign-in with no saved closet, the browser's local closet is uploaded to that account. |
 | Garment source images | Firebase Storage. The download URL, which works without sign-in, is passed to Tripo. |
-| Full inventory, including item photos | Posted by the dashboard to this app's `/api/recommend`. |
+| Inventory metadata | Posted by the signed-in dashboard to this app's `/api/recommend`. The dashboard omits photos, source images and model data. |
 | Item names, categories, colors, scores, wear counts and tags, plus occasion and weather | Gemini, for an admitted recommendation. |
-| Outfit or item photo, occasion and weather | Gemini, for style check and classification. |
+| Outfit photo, occasion and weather | Gemini, for an admitted style check. The scan form uses manual entry. The separate scan API accepts item photos for classification. |
 | Camera frames and microphone audio | Sent by the browser directly to Gemini during a Live session. |
 | Body image, optional mask | Fal. |
 | Face crop | This app's server, which bakes it into the model. It is not sent to Fal. |
@@ -135,7 +135,7 @@ Keep Gemini, Tripo and Fal keys server-side. Firebase web settings are public id
 ## Known limitations
 
 - The public asset proxy and face-bake downloader restrict outbound HTTPS destinations, check redirects, and bound response time and size. The proxy serves only approved file types and keeps responses out of caches. Prefer exact, operator-verified hosts in `APPROVED_ASSET_HOSTS`. Hosted origin policy and provider asset URLs still require live verification.
-- Tripo V2 retirement is reported in the provider SDK documentation. Gemini REST's configured default is deprecated. The adapter deadlines, provider changes and approval-gated live checks are listed in [provider verification](docs/provider-verification.md).
+- Upstream changes affecting the configured Tripo and Gemini REST adapters are tracked in [provider verification](docs/provider-verification.md#known-provider-changes).
 - Old model task IDs with no server ownership record require regeneration. A failed refresh leaves saved model metadata intact and displays a temporary error.
 - Firebase rule tests use local emulators, and backend quota and task ownership tests use substitutes. Production Firebase IAM, app-provider calls and media sessions require acceptance in their actual environments.
 
@@ -165,7 +165,7 @@ pnpm test:rules     # needs Java 25
 pnpm test:browser   # needs Chromium
 ```
 
-None of these needs credentials or calls a paid provider. Unit tests stub providers, rule tests use the local `demo-gem-live` emulators, and the browser configuration blanks the integration keys. CI also starts the production build and checks that protected routes refuse anonymous requests. `pnpm test:browser` fails until the specs in `tests/browser/` are merged. ESLint reports warnings but no errors.
+None of these needs credentials or calls a paid provider. Unit tests stub providers, rule tests use the local `demo-gem-live` emulators, and the browser configuration blanks the integration keys. CI also starts the production build and checks that protected routes refuse anonymous requests. The Playwright suite runs on desktop and mobile Chromium. The closet stage viewer case runs on desktop only. ESLint reports warnings but no errors.
 
 Exact commands, recorded results and what has not been verified are in [docs/phase-1-verification.md](docs/phase-1-verification.md).
 
