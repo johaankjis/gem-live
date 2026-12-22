@@ -17,10 +17,6 @@ export function mediaStorageKey(key: string, uid: string | null): string {
   return uid === null ? key : `${key}:uid:${encodeURIComponent(uid)}`
 }
 
-export function signedOutMediaToMove(source: string | null, destination: string | null): string | null {
-  return destination === null ? source : null
-}
-
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/jpeg",
@@ -31,7 +27,7 @@ const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/heif",
 ])
 
-type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">
+export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">
 
 function resolveStorage(storage?: StorageLike | null): StorageLike | null {
   if (storage !== undefined) return storage
@@ -84,28 +80,82 @@ export function safeRemoveStorageItem(key: string, storage?: StorageLike | null)
   }
 }
 
+function hasMediaValue(key: string, value: string | null): value is string {
+  if (!value) return false
+  if (key !== LIVE_CAPTURE_STORAGE_KEY) return true
+  try {
+    const list = JSON.parse(value)?.liveCaptures
+    return Array.isArray(list) && list.length > 0
+  } catch {
+    return false
+  }
+}
+
+export function hasSignedOutMedia(storage?: StorageLike | null): boolean {
+  return CAPTURED_MEDIA_STORAGE_KEYS.some((key) => hasMediaValue(key, safeGetStorageItem(key, storage)))
+}
+
 export function moveSignedOutMediaValue(
   key: string,
   uid: string,
   storage: StorageLike
-): "skipped" | "moved" | "failed" {
+): "skipped" | "occupied" | "moved" | "copied" | "failed" {
+  let written = false
   try {
     const destination = mediaStorageKey(key, uid)
-    const value = signedOutMediaToMove(storage.getItem(key), storage.getItem(destination))
-    if (value === null) return "skipped"
+    const value = storage.getItem(key)
+    if (!hasMediaValue(key, value)) return "skipped"
+    if (storage.getItem(destination) !== null) return "occupied"
 
     storage.setItem(destination, value)
+    written = true
+    if (storage.getItem(key) !== value) return "copied"
     storage.removeItem(key)
     return "moved"
   } catch {
-    return "failed"
+    return written ? "copied" : "failed"
   }
 }
 
-export function moveSignedOutMedia(uid: string, storage?: StorageLike | null): boolean {
+export function moveSignedOutMedia(uid: string, storage?: StorageLike | null) {
+  const target = resolveStorage(storage)
+  const result = { moved: [] as string[], occupied: false, failed: !target }
+  if (!target) return result
+  for (const key of CAPTURED_MEDIA_STORAGE_KEYS) {
+    const outcome = moveSignedOutMediaValue(key, uid, target)
+    if (outcome === "moved" || outcome === "copied") result.moved.push(key)
+    if (outcome === "occupied") result.occupied = true
+    if (outcome === "failed" || outcome === "copied") result.failed = true
+  }
+  return result
+}
+
+export function deleteSignedOutMedia(storage?: StorageLike | null): boolean {
   const target = resolveStorage(storage)
   if (!target) return false
-  return CAPTURED_MEDIA_STORAGE_KEYS.map((key) => moveSignedOutMediaValue(key, uid, target)).includes("failed")
+  let ok = true
+  for (const key of CAPTURED_MEDIA_STORAGE_KEYS) {
+    try {
+      target.removeItem(key)
+    } catch {
+      ok = false
+    }
+  }
+  return ok
+}
+
+export function signedOutMediaDismissalKey(uid: string): string {
+  return mediaStorageKey("closet-copilot-signed-out-media-dismissed", uid)
+}
+
+export function shouldPromptForSignedOutMedia(
+  uid: string | null,
+  storage?: StorageLike | null,
+  session?: StorageLike | null
+): boolean {
+  return uid !== null &&
+    !safeGetStorageItem(signedOutMediaDismissalKey(uid), session ?? null) &&
+    hasSignedOutMedia(storage)
 }
 
 export function clearCapturedMediaLocalStorage(uid: string | null = null, storage?: StorageLike | null): void {

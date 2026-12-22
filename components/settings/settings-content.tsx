@@ -121,11 +121,11 @@ export function SettingsContent() {
     })
   }
 
-  const handleClearLocalWardrobe = () => {
-    clearLocalClosetState()
+  const handleClearLocalWardrobe = async () => {
+    const cleared = await clearLocalClosetState()
     toast({
-      title: "Local wardrobe cleared",
-      description: "Removed locally saved closet items and outfits from this browser.",
+      title: cleared ? "Local wardrobe cleared" : "Could not clear local wardrobe",
+      description: cleared ? "Removed locally saved closet items and outfits from this browser." : undefined,
     })
   }
 

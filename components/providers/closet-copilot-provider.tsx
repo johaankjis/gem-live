@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  Fragment,
   useCallback,
   useContext,
   useEffect,
@@ -10,6 +11,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import { usePathname } from "next/navigation"
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -19,9 +21,14 @@ import {
 import { doc, getDocFromServer, runTransaction, setDoc } from "firebase/firestore"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { SignedOutMediaPrompt } from "@/components/providers/signed-out-media-prompt"
 import {
   canWriteCloudCloset,
+  closetImportReceipt,
+  closetUpdatedAt,
+  discardLocalCloset,
   isCurrentIdentity,
+  reconcileClosetImport,
   shouldImportLocalCloset,
   type BrowserIdentity,
   type ClosetRead,
@@ -33,14 +40,22 @@ import {
   isFirebaseConfigured,
 } from "@/lib/firebase/client"
 import {
+  BODY_SCAN_CAPTURE_STORAGE_KEY,
+  BODY_SCAN_TASK_STORAGE_KEY,
   clearCapturedMediaLocalStorage,
   CLOSET_STATE_STORAGE_KEY,
+  deleteSignedOutMedia,
+  hasSignedOutMedia,
+  LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY,
+  LIVE_BODY_SCAN_TASK_STORAGE_KEY,
   LIVE_CAPTURE_STORAGE_KEY,
   mediaStorageKey,
   moveSignedOutMedia,
   safeGetStorageItem,
   safeRemoveStorageItem,
   safeSetStorageItem,
+  shouldPromptForSignedOutMedia,
+  signedOutMediaDismissalKey,
 } from "@/lib/client/media-storage"
 import {
   normalizeClothingItem,
@@ -123,7 +138,7 @@ type ClosetCopilotContextValue = {
   removeLiveCapture: (captureId: string) => void
   clearLiveCaptures: (captureIds?: string[]) => void
   clearAllCapturedMedia: () => void
-  clearLocalClosetState: () => void
+  clearLocalClosetState: () => Promise<boolean>
   saveRecommendation: (recommendation: OutfitRecommendation, occasion: string) => Outfit
   markOutfitWorn: (outfitId: string, itemIds?: string[]) => void
   signInWithGoogle: () => Promise<void>
@@ -147,9 +162,8 @@ function toAuthUser(user: User | null): AuthUser | null {
   }
 }
 
-function readLocalState(): PersistedState | null {
+function parseLocalState(raw: string | null): PersistedState | null {
   try {
-    const raw = safeGetStorageItem(CLOSET_STATE_STORAGE_KEY)
     if (!raw) return null
     return JSON.parse(raw) as PersistedState
   } catch {
@@ -223,6 +237,31 @@ function userStateDoc(uid: string) {
   return doc(firestoreDb, "users", uid, "private", "closetState")
 }
 
+function withLocalClosetLock<T>(task: () => T | Promise<T>): Promise<T> {
+  return navigator.locks
+    ? navigator.locks.request(CLOSET_STATE_STORAGE_KEY, task)
+    : Promise.resolve(task())
+}
+
+function withClosetImportLock<T>(task: () => T | Promise<T>): Promise<T> {
+  if (!navigator.locks) throw new Error("This browser cannot coordinate wardrobe imports")
+  return navigator.locks.request("closet-copilot-import", task)
+}
+
+function isDefiniteImportFailure(error: unknown) {
+  return error instanceof Error && "code" in error &&
+    ["aborted", "already-exists", "failed-precondition", "invalid-argument", "permission-denied", "unauthenticated"]
+      .some((code) => code === error.code)
+}
+
+function mediaSessionStorage() {
+  try {
+    return window.sessionStorage
+  } catch {
+    return null
+  }
+}
+
 type AuthIdentity = BrowserIdentity & {
   generation: number
   user: AuthUser | null
@@ -230,6 +269,7 @@ type AuthIdentity = BrowserIdentity & {
 
 export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
   const [identity, setIdentity] = useState<AuthIdentity>()
+  const [dismissedMedia] = useState(() => new Set<string>())
   const currentIdentity = useRef<AuthIdentity | undefined>(undefined)
 
   useEffect(() => {
@@ -244,14 +284,6 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
       const next = { uid, user: toAuthUser(firebaseUser), generation: (previous?.generation ?? -1) + 1 }
       currentIdentity.current = next
-
-      // Only a known signed-out session can hand its media to the next account.
-      if (previous?.uid === null && uid !== null && moveSignedOutMedia(uid)) {
-        toast({
-          title: "Could not move all signed-out media",
-          description: "Media that could not be saved for your account was kept in signed-out storage.",
-        })
-      }
 
       setIdentity(next)
     }
@@ -279,6 +311,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       key={identity?.generation ?? (firebaseAuth ? -1 : 0)}
       identity={identity}
       getCurrentIdentity={getCurrentIdentity}
+      dismissedMedia={dismissedMedia}
     >
       {children}
     </ClosetIdentityProvider>
@@ -288,10 +321,12 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 function ClosetIdentityProvider({
   identity,
   getCurrentIdentity,
+  dismissedMedia,
   children,
 }: {
   identity: AuthIdentity | undefined
   getCurrentIdentity: () => AuthIdentity | undefined
+  dismissedMedia: Set<string>
   children: ReactNode
 }) {
   const [items, setItems] = useState<ClothingItem[]>([])
@@ -303,7 +338,16 @@ function ClosetIdentityProvider({
   const [cloudRead, setCloudRead] = useState<ClosetRead | null>(null)
   const [readAttempt, setReadAttempt] = useState(0)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [importPending, setImportPending] = useState(false)
+  const [showMediaPrompt, setShowMediaPrompt] = useState(false)
+  const [mediaStatus, setMediaStatus] = useState("")
+  const [pageGeneration, setPageGeneration] = useState(0)
+  const currentPageGeneration = useRef(0)
   const loadedCloudState = useRef<{ items: ClothingItem[]; outfits: Outfit[] } | null>(null)
+  const importReceipt = useRef<string | undefined>(undefined)
+  const localState = useRef<{ raw: string | null; items: ClothingItem[]; outfits: Outfit[] } | null>(null)
+  const localRevision = useRef(0)
+  const pathname = usePathname()
   const user = identity?.user ?? null
   const uid = user?.uid ?? null
   const authReady = identity !== undefined
@@ -313,6 +357,10 @@ function ClosetIdentityProvider({
   const isIdentityCurrent = useCallback(
     () => Boolean(identity && isCurrentIdentity(getCurrentIdentity(), identity)),
     [getCurrentIdentity, identity]
+  )
+  const isPageIdentityCurrent = useCallback(
+    () => currentPageGeneration.current === pageGeneration && isIdentityCurrent(),
+    [isIdentityCurrent, pageGeneration]
   )
   const canEditCloset = useCallback(
     () => user ? canWriteCloudCloset(getCurrentIdentity(), cloudRead) : localLoaded && isIdentityCurrent(),
@@ -328,15 +376,35 @@ function ClosetIdentityProvider({
   }, [identity, isIdentityCurrent, liveCaptureKey])
 
   useEffect(() => {
+    if (!uid || !isIdentityCurrent() || dismissedMedia.has(uid)) return
+    const refreshPrompt = () => {
+      if (isIdentityCurrent()) setShowMediaPrompt(shouldPromptForSignedOutMedia(uid, undefined, mediaSessionStorage()))
+    }
+    refreshPrompt()
+    window.addEventListener("storage", refreshPrompt)
+    return () => window.removeEventListener("storage", refreshPrompt)
+  }, [dismissedMedia, isIdentityCurrent, uid])
+
+  useEffect(() => {
     if (!identity || !isIdentityCurrent()) return
 
     if (!uid) {
-      const local = normalizeState(readLocalState())
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- Read browser storage after auth is known.
-      setItems(local.items)
-      setOutfits(local.outfits)
-      setLocalLoaded(true)
-      return
+      const loadLocal = () => {
+        const raw = safeGetStorageItem(CLOSET_STATE_STORAGE_KEY)
+        const local = normalizeState(parseLocalState(raw))
+        localRevision.current += 1
+        localState.current = { raw, ...local }
+        setItems(local.items)
+        setOutfits(local.outfits)
+        setLocalLoaded(true)
+      }
+      loadLocal()
+      if (!isFirebaseConfigured) return
+      const refreshLocal = (event: StorageEvent) => {
+        if (isIdentityCurrent() && (event.key === CLOSET_STATE_STORAGE_KEY || event.key === null)) loadLocal()
+      }
+      window.addEventListener("storage", refreshLocal)
+      return () => window.removeEventListener("storage", refreshLocal)
     }
 
     let active = true
@@ -349,23 +417,47 @@ function ClosetIdentityProvider({
         if (!isCurrentRead()) return
 
         const read: ClosetRead = { identity, outcome: snapshot.exists() ? "exists" : "missing" }
-        let loaded = normalizeState((snapshot.data() as PersistedState | undefined) ?? null)
-        if (firestoreDb && shouldImportLocalCloset(getCurrentIdentity(), read)) {
-          // Recheck absence atomically in case another tab or device created the closet.
-          loaded = await runTransaction(firestoreDb, async (transaction) => {
-            if (!isCurrentRead()) throw new Error("Closet session changed")
-            const latest = await transaction.get(ref)
-            if (!isCurrentRead()) throw new Error("Closet session changed")
-            if (latest.exists()) return normalizeState(latest.data() as PersistedState)
+        const data = snapshot.data() as PersistedState | undefined
+        const database = firestoreDb
+        const result = await reconcileClosetImport({
+          uid,
+          cloud: data ? { state: normalizeState(data), updatedAt: data.updatedAt } : null,
+          isCurrent: isCurrentRead,
+          storage: window.localStorage,
+          withImportLock: withClosetImportLock,
+          withStorageLock: withLocalClosetLock,
+          parseLocal: (raw) => {
+            const local = normalizeState(parseLocalState(raw))
+            return local.items.length || local.outfits.length ? local : null
+          },
+          isDefiniteFailure: isDefiniteImportFailure,
+          writeImport: (local, receipt) => {
+            if (!database || !isCurrentRead() || !shouldImportLocalCloset(getCurrentIdentity(), read)) {
+              throw new Error("Closet session changed")
+            }
+            // With one attempt, a definitive rejection cannot conceal an
+            // earlier ambiguous commit. The existing sync retry takes a fresh read.
+            return runTransaction(database, async (transaction) => {
+              if (!isCurrentRead()) throw new Error("Closet session changed")
+              const latest = await transaction.get(ref)
+              if (!isCurrentRead()) throw new Error("Closet session changed")
+              if (latest.exists()) {
+                const saved = latest.data() as PersistedState
+                return { state: normalizeState(saved), updatedAt: saved.updatedAt }
+              }
 
-            const local = normalizeState(readLocalState())
-            transaction.set(ref, removeUndefinedDeep({ ...local, updatedAt: new Date().toISOString() }))
-            return local
-          })
-        }
+              const updatedAt = closetUpdatedAt(receipt)
+              transaction.set(ref, removeUndefinedDeep({ ...local, updatedAt }))
+              return { state: local, updatedAt }
+            }, { maxAttempts: 1 })
+          },
+        })
 
         if (!isCurrentRead()) return
+        const loaded = result.cloud?.state ?? normalizeState(null)
+        importReceipt.current = closetImportReceipt(result.cloud?.updatedAt)
         loadedCloudState.current = loaded
+        setImportPending(result.pending)
         setItems(loaded.items)
         setOutfits(loaded.outfits)
         setCloudRead(read)
@@ -390,10 +482,10 @@ function ClosetIdentityProvider({
     if (uid && !canWriteCloudCloset(getCurrentIdentity(), cloudRead)) return
     if (!uid && !localLoaded) return
 
-    const payload: PersistedState = { items, outfits, updatedAt: new Date().toISOString() }
     if (uid) {
       if (loadedCloudState.current?.items === items && loadedCloudState.current.outfits === outfits) return
 
+      const payload: PersistedState = { items, outfits, updatedAt: closetUpdatedAt(importReceipt.current) }
       let active = true
       void setDoc(userStateDoc(uid), removeUndefinedDeep(payload), { merge: true })
         .then(() => {
@@ -407,13 +499,36 @@ function ClosetIdentityProvider({
       }
     }
 
-    const result = writeLocalState(payload)
-    if (!result.ok && result.quotaExceeded) {
-      toast({
-        title: "Browser storage full",
-        description: "Clear unused photos or captured media in Settings to keep saving locally.",
-      })
+    const revision = localRevision.current
+    const saveLocal = () => {
+      if (!isIdentityCurrent() || localRevision.current !== revision) return
+      const previous = localState.current
+      if (isFirebaseConfigured && previous) {
+        // Hydrating the signed-out view must leave the claimed value intact.
+        if (items === previous.items && outfits === previous.outfits) return
+        const raw = safeGetStorageItem(CLOSET_STATE_STORAGE_KEY)
+        if (raw !== previous.raw) {
+          const latest = normalizeState(parseLocalState(raw))
+          localRevision.current += 1
+          localState.current = { raw, ...latest }
+          setItems(latest.items)
+          setOutfits(latest.outfits)
+          toast({ title: "The local wardrobe changed", description: "The latest saved wardrobe is shown." })
+          return
+        }
+      }
+      const payload: PersistedState = { items, outfits, updatedAt: closetUpdatedAt() }
+      const result = writeLocalState(payload)
+      if (result.ok) localState.current = { raw: JSON.stringify(payload), items, outfits }
+      if (!result.ok && result.quotaExceeded) {
+        toast({
+          title: "Browser storage full",
+          description: "Clear unused photos or captured media in Settings to keep saving locally.",
+        })
+      }
     }
+    if (isFirebaseConfigured) void withLocalClosetLock(saveLocal)
+    else saveLocal()
   }, [cloudRead, getCurrentIdentity, isIdentityCurrent, items, localLoaded, outfits, uid])
 
   useEffect(() => {
@@ -488,10 +603,9 @@ function ClosetIdentityProvider({
   }, [isIdentityCurrent, liveCapturesLoaded])
 
   const removeLiveCapture = useCallback((captureId: string) => {
-    // Scan & Add consumes the source capture after handing the item to the closet.
-    if (!liveCapturesLoaded || !canEditCloset()) return
+    if (!liveCapturesLoaded || !isIdentityCurrent()) return
     setLiveCaptures((prevCaptures) => prevCaptures.filter((capture) => capture.id !== captureId))
-  }, [canEditCloset, liveCapturesLoaded])
+  }, [isIdentityCurrent, liveCapturesLoaded])
 
   const clearLiveCaptures = useCallback((captureIds?: string[]) => {
     if (!liveCapturesLoaded || !isIdentityCurrent()) return
@@ -508,14 +622,67 @@ function ClosetIdentityProvider({
     if (!liveCapturesLoaded || !isIdentityCurrent()) return
     setLiveCaptures([])
     clearCapturedMediaLocalStorage(uid)
-  }, [isIdentityCurrent, liveCapturesLoaded, uid])
+    if (uid && !dismissedMedia.has(uid)) setShowMediaPrompt(hasSignedOutMedia())
+  }, [dismissedMedia, isIdentityCurrent, liveCapturesLoaded, uid])
 
-  const clearLocalClosetState = useCallback(() => {
-    if (user || !canEditCloset()) return
-    setItems([])
-    setOutfits([])
-    safeRemoveStorageItem(CLOSET_STATE_STORAGE_KEY)
-  }, [canEditCloset, user])
+  const clearLocalClosetState = useCallback(async () => {
+    if (user || !canEditCloset()) return false
+    const clear = () => {
+      if (!isIdentityCurrent()) return false
+      if (isFirebaseConfigured) discardLocalCloset(window.localStorage)
+      else safeRemoveStorageItem(CLOSET_STATE_STORAGE_KEY)
+      const empty = normalizeState(null)
+      localRevision.current += 1
+      localState.current = { raw: null, ...empty }
+      setItems(empty.items)
+      setOutfits(empty.outfits)
+      return true
+    }
+    try {
+      return isFirebaseConfigured ? await withLocalClosetLock(clear) : clear()
+    } catch {
+      return false
+    }
+  }, [canEditCloset, isIdentityCurrent, user])
+
+  const addSignedOutMedia = () => {
+    if (!uid || !isIdentityCurrent()) return
+    const result = moveSignedOutMedia(uid)
+    if (result.moved.includes(LIVE_CAPTURE_STORAGE_KEY)) {
+      setLiveCaptures(normalizeLiveCaptureState(readLiveCaptureState(liveCaptureKey)))
+    }
+    const refreshBodyScan = pathname === "/body-scan" && result.moved.some(
+      (key) => key === BODY_SCAN_CAPTURE_STORAGE_KEY || key === BODY_SCAN_TASK_STORAGE_KEY
+    )
+    const refreshLiveBodyScan = pathname === "/live-vision" && result.moved.some(
+      (key) => key === LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY || key === LIVE_BODY_SCAN_TASK_STORAGE_KEY
+    )
+    if (refreshBodyScan || refreshLiveBodyScan) {
+      // Rehydrate the mounted scan UI and invalidate its outstanding work.
+      currentPageGeneration.current += 1
+      setPageGeneration(currentPageGeneration.current)
+    }
+    const status = [
+      result.failed ? "Some photos or scans could not be moved and were kept on this browser." : "",
+      result.occupied ? "Some photos or scans were kept on this browser because your account already has that entry." : "",
+    ].filter(Boolean).join(" ")
+    setMediaStatus(status)
+    setShowMediaPrompt(Boolean(status) || hasSignedOutMedia())
+  }
+
+  const dismissSignedOutMedia = () => {
+    if (!uid || !isIdentityCurrent()) return
+    dismissedMedia.add(uid)
+    safeSetStorageItem(signedOutMediaDismissalKey(uid), "1", mediaSessionStorage())
+    setShowMediaPrompt(false)
+  }
+
+  const removeSignedOutMedia = () => {
+    if (!uid || !isIdentityCurrent()) return
+    const deleted = deleteSignedOutMedia()
+    setMediaStatus(deleted ? "" : "Some photos or scans could not be deleted from this browser.")
+    setShowMediaPrompt(!deleted || hasSignedOutMedia())
+  }
 
   const saveRecommendation = useCallback(
     (recommendation: OutfitRecommendation, occasion: string) => {
@@ -603,7 +770,7 @@ function ClosetIdentityProvider({
       authReady,
       storageHydrated: hydrated,
       isSyncing,
-      isIdentityCurrent,
+      isIdentityCurrent: isPageIdentityCurrent,
       canEditCloset,
       isFirebaseConfigured,
       addItems,
@@ -630,7 +797,7 @@ function ClosetIdentityProvider({
       authReady,
       hydrated,
       isSyncing,
-      isIdentityCurrent,
+      isPageIdentityCurrent,
       canEditCloset,
       addItems,
       updateItem,
@@ -661,7 +828,24 @@ function ClosetIdentityProvider({
           ) : null}
         </Alert>
       ) : null}
-      {children}
+      {importPending ? (
+        <Alert className="rounded-none">
+          <AlertDescription>
+            A local wardrobe import is pending on this browser. Sign in to the account that started the import
+            to check its status. You can sign out to use or export the local wardrobe, or clear it in Settings
+            to start over.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {showMediaPrompt && uid ? (
+        <SignedOutMediaPrompt
+          onAdd={addSignedOutMedia}
+          onDismiss={dismissSignedOutMedia}
+          onDelete={removeSignedOutMedia}
+          status={mediaStatus}
+        />
+      ) : null}
+      <Fragment key={pageGeneration}>{children}</Fragment>
     </ClosetCopilotContext.Provider>
   )
 }

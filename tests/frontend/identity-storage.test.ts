@@ -2,7 +2,12 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
   canWriteCloudCloset,
+  CLOSET_IMPORT_STORAGE_KEY,
+  closetImportReceipt,
+  closetUpdatedAt,
+  discardLocalCloset,
   isCurrentIdentity,
+  reconcileClosetImport,
   shouldImportLocalCloset,
   type ClosetRead,
 } from "@/lib/client/closet-sync"
@@ -10,13 +15,17 @@ import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import {
   BODY_SCAN_CAPTURE_STORAGE_KEY,
   BODY_SCAN_TASK_STORAGE_KEY,
+  CLOSET_STATE_STORAGE_KEY,
   LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY,
   LIVE_BODY_SCAN_TASK_STORAGE_KEY,
   LIVE_CAPTURE_STORAGE_KEY,
   clearCapturedMediaLocalStorage,
+  deleteSignedOutMedia,
   mediaStorageKey,
   moveSignedOutMedia,
   moveSignedOutMediaValue,
+  shouldPromptForSignedOutMedia,
+  signedOutMediaDismissalKey,
 } from "@/lib/client/media-storage"
 
 const mediaKeys = [
@@ -36,7 +45,7 @@ function memoryStorage() {
   }
 }
 
-test("closet edits are blocked after a failed read and allowed after a successful retry", () => {
+test("closet writes require a successful read for the current session", () => {
   const identity = { uid: "account-a" }
   const failed: ClosetRead = { identity, outcome: "failed" }
   const retry: ClosetRead = { identity, outcome: "exists" }
@@ -57,7 +66,7 @@ test("only a successful missing-document read for the current signed-in session 
   assert.equal(shouldImportLocalCloset({ uid: null }, missing), false)
 })
 
-test("late reads for A cannot apply after a switch to B, sign-out, or a new session for A", async () => {
+test("identity and write guards reject a read from an earlier session", async () => {
   const accountA = { uid: "account-a" }
   const accountB = { uid: "account-b" }
   const lateRead = Promise.resolve<ClosetRead>({ identity: accountA, outcome: "exists" })
@@ -77,7 +86,11 @@ test("late reads for A cannot apply after a switch to B, sign-out, or a new sess
   assert.equal(canWriteCloudCloset(accountB, { identity: accountB, outcome: "exists" }), true)
 })
 
-test("media remains isolated when A signs out and B signs in", () => {
+function mediaValue(key: string) {
+  return key === LIVE_CAPTURE_STORAGE_KEY ? JSON.stringify({ liveCaptures: [{ id: "synthetic" }] }) : "synthetic media"
+}
+
+test("account-scoped media is absent from other account and signed-out keys", () => {
   const storage = memoryStorage()
   for (const key of mediaKeys) {
     assert.equal(mediaStorageKey(key, null), key)
@@ -86,27 +99,46 @@ test("media remains isolated when A signs out and B signs in", () => {
     assert.equal(storage.getItem(mediaStorageKey(key, "account-b")), null)
   }
 
-  assert.equal(moveSignedOutMedia("account-b", storage), false)
+  assert.deepEqual(moveSignedOutMedia("account-b", storage), { moved: [], failed: false, occupied: false })
   for (const key of mediaKeys) {
     assert.equal(storage.getItem(mediaStorageKey(key, "account-b")), null)
     assert.equal(storage.getItem(mediaStorageKey(key, "account-a")), "A's media")
   }
 })
 
-test("sign-in moves signed-out media and tasks only for keys absent from the account", () => {
+test("checking prompt eligibility leaves the signed-out media in place", () => {
+  const storage = memoryStorage()
+  const session = memoryStorage()
+  const uid = "account-a"
+  for (const key of mediaKeys) storage.setItem(key, mediaValue(key))
+
+  assert.equal(shouldPromptForSignedOutMedia(null, storage, session), false)
+  assert.equal(shouldPromptForSignedOutMedia(uid, storage, session), true)
+  session.setItem(signedOutMediaDismissalKey(uid), "1")
+  assert.equal(shouldPromptForSignedOutMedia(uid, storage, session), false)
+  assert.equal(shouldPromptForSignedOutMedia("account-b", storage, session), true)
+  assert.equal(shouldPromptForSignedOutMedia(uid, storage, memoryStorage()), true)
+  for (const key of mediaKeys) {
+    assert.equal(storage.getItem(key), mediaValue(key))
+    assert.equal(storage.getItem(mediaStorageKey(key, uid)), null)
+  }
+})
+
+test("consent moves media and tasks only for keys absent from the account", () => {
   const storage = memoryStorage()
   const uid = "account-a"
-  for (const key of mediaKeys) storage.setItem(key, "signed-out media")
+  for (const key of mediaKeys) storage.setItem(key, mediaValue(key))
   const existingKey = mediaStorageKey(BODY_SCAN_TASK_STORAGE_KEY, uid)
   storage.setItem(existingKey, "saved account task")
 
-  assert.equal(moveSignedOutMedia(uid, storage), false)
-  for (const key of mediaKeys.filter((key) => key !== BODY_SCAN_TASK_STORAGE_KEY)) {
-    assert.equal(storage.getItem(mediaStorageKey(key, uid)), "signed-out media")
+  const movableKeys = mediaKeys.filter((key) => key !== BODY_SCAN_TASK_STORAGE_KEY)
+  assert.deepEqual(moveSignedOutMedia(uid, storage), { moved: movableKeys, failed: false, occupied: true })
+  for (const key of movableKeys) {
+    assert.equal(storage.getItem(mediaStorageKey(key, uid)), mediaValue(key))
     assert.equal(storage.getItem(key), null)
   }
   assert.equal(storage.getItem(existingKey), "saved account task")
-  assert.equal(storage.getItem(BODY_SCAN_TASK_STORAGE_KEY), "signed-out media")
+  assert.equal(storage.getItem(BODY_SCAN_TASK_STORAGE_KEY), mediaValue(BODY_SCAN_TASK_STORAGE_KEY))
 })
 
 test("a failed scoped write leaves its signed-out media usable", () => {
@@ -121,6 +153,32 @@ test("a failed scoped write leaves its signed-out media usable", () => {
   assert.equal(moveSignedOutMediaValue(key, "account-a", failingStorage), "failed")
   assert.equal(storage.getItem(key), "signed-out capture")
   assert.equal(storage.getItem(mediaStorageKey(key, "account-a")), null)
+})
+
+test("deleting photos saved without an account only removes unsuffixed media keys", () => {
+  const storage = memoryStorage()
+  storage.setItem(CLOSET_STATE_STORAGE_KEY, "local wardrobe")
+  for (const key of mediaKeys) {
+    storage.setItem(key, mediaValue(key))
+    storage.setItem(mediaStorageKey(key, "account-a"), mediaValue(key))
+  }
+
+  assert.equal(deleteSignedOutMedia(storage), true)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), "local wardrobe")
+  for (const key of mediaKeys) {
+    assert.equal(storage.getItem(key), null)
+    assert.equal(storage.getItem(mediaStorageKey(key, "account-a")), mediaValue(key))
+  }
+})
+
+test("an empty stored live-capture list does not prompt or move", () => {
+  const storage = memoryStorage()
+  const empty = JSON.stringify({ liveCaptures: [], updatedAt: "2026-01-01T00:00:00.000Z" })
+  storage.setItem(LIVE_CAPTURE_STORAGE_KEY, empty)
+
+  assert.equal(shouldPromptForSignedOutMedia("account-a", storage), false)
+  assert.deepEqual(moveSignedOutMedia("account-a", storage), { moved: [], failed: false, occupied: false })
+  assert.equal(storage.getItem(LIVE_CAPTURE_STORAGE_KEY), empty)
 })
 
 test("clearing captured media removes the current account and signed-out keys only", () => {
@@ -155,4 +213,216 @@ test("a face bake prepared before an account switch sends no request after it", 
   current = { uid: "account-b" }
   await assert.rejects(bake, { name: "AbortError" })
   assert.equal(fetched, false)
+})
+
+type TestCloudCloset = { state: string; updatedAt?: string }
+type ImportOptions = Parameters<typeof reconcileClosetImport<string>>[0]
+
+function closetFixture() {
+  const storage = memoryStorage()
+  const cloud = new Map<string, TestCloudCloset>()
+  const writes: string[] = []
+  const local = "signed-out garment"
+  const withLock = async <T>(task: () => T | Promise<T>) => task()
+  let importTail = Promise.resolve()
+  const withImportLock = <T>(task: () => T | Promise<T>) => {
+    const result = importTail.then(task)
+    importTail = result.then(() => {}, () => {})
+    return result
+  }
+  storage.setItem(CLOSET_STATE_STORAGE_KEY, local)
+
+  function load(
+    uid: string,
+    overrides: Partial<ImportOptions> = {},
+  ) {
+    return reconcileClosetImport({
+      uid,
+      cloud: cloud.get(uid) ?? null,
+      storage,
+      withImportLock,
+      withStorageLock: withLock,
+      isCurrent: () => true,
+      parseLocal: (raw) => raw,
+      isDefiniteFailure: (error) => error instanceof Error && error.message === "rejected",
+      writeImport: async (state, receipt) => {
+        assert.ok(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), "claim precedes every write")
+        writes.push(uid)
+        const saved = { state, updatedAt: closetUpdatedAt(receipt) }
+        cloud.set(uid, saved)
+        return saved
+      },
+      ...overrides,
+    })
+  }
+
+  return { storage, cloud, local, writes, load }
+}
+
+test("an acknowledged import clears the matching local wardrobe and its claim", async () => {
+  const { storage, local, writes, load } = closetFixture()
+  let acknowledge!: (value: TestCloudCloset) => void
+  let began!: () => void
+  const started = new Promise<void>((resolve) => { began = resolve })
+  const acknowledgement = new Promise<TestCloudCloset>((resolve) => { acknowledge = resolve })
+  const loading = load("account-a", {
+    writeImport: async (state, receipt) => {
+      writes.push("account-a")
+      began()
+      return { ...await acknowledgement, state, updatedAt: closetUpdatedAt(receipt) }
+    },
+  })
+
+  await started
+  assert.ok(storage.getItem(CLOSET_IMPORT_STORAGE_KEY))
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  acknowledge({ state: local })
+  assert.equal((await loading).cloud?.state, local)
+  assert.deepEqual(writes, ["account-a"])
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("a definite rejection keeps the local wardrobe and lets a different account retry", async () => {
+  const { storage, local, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    writeImport: async () => { throw new Error("rejected") },
+  }), /rejected/)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+  assert.equal((await load("account-b")).cloud?.state, local)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+})
+
+test("a claim storage failure prevents the import write and leaves the wardrobe intact", async () => {
+  const { storage, local, writes, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    storage: { ...storage, setItem: () => { throw new Error("quota") } },
+  }), /quota/)
+  assert.deepEqual(writes, [])
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+})
+
+test("a local cleanup failure after a commit leaves the claim for its owner to finish", async () => {
+  const { storage, cloud, local, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    storage: {
+      ...storage,
+      removeItem: () => { throw new Error("storage restricted") },
+    },
+  }), /storage restricted/)
+  assert.equal(cloud.get("account-a")?.state, local)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.ok(storage.getItem(CLOSET_IMPORT_STORAGE_KEY))
+  await load("account-a")
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("an unrelated closet found by the transaction is loaded and the local wardrobe is kept", async () => {
+  const { storage, local, load } = closetFixture()
+  const result = await load("account-a", {
+    writeImport: async () => ({ state: "existing account wardrobe" }),
+  })
+  assert.equal(result.cloud?.state, "existing account wardrobe")
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("acknowledging the import keeps a newer local value", async () => {
+  const { storage, local, load } = closetFixture()
+  const result = await load("account-a", {
+    writeImport: async (state, receipt) => {
+      storage.setItem(CLOSET_STATE_STORAGE_KEY, "newer wardrobe")
+      return { state, updatedAt: closetUpdatedAt(receipt) }
+    },
+  })
+  assert.equal(result.cloud?.state, local)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), "newer wardrobe")
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("the same account recovers a committed import after losing the acknowledgement", async () => {
+  const { storage, cloud, local, writes, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    writeImport: async (state, receipt) => {
+      cloud.set("account-a", { state, updatedAt: closetUpdatedAt(receipt) })
+      throw new Error("lost acknowledgement")
+    },
+  }), /lost acknowledgement/)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  const saved = cloud.get("account-a")!
+  const receipt = closetImportReceipt(saved.updatedAt)
+  assert.ok(receipt)
+  cloud.set("account-a", { state: "cloud updated", updatedAt: closetUpdatedAt(receipt) })
+  assert.equal((await load("account-a")).cloud?.state, "cloud updated")
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+  assert.deepEqual(writes, [])
+})
+
+test("a different account cannot take an interrupted claim and its owner can resume it", async () => {
+  const { storage, local, writes, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    writeImport: async () => { throw new Error("interrupted") },
+  }), /interrupted/)
+  const claim = storage.getItem(CLOSET_IMPORT_STORAGE_KEY)
+  assert.ok(claim)
+  assert.deepEqual(await load("account-b"), { cloud: null, pending: true })
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), claim)
+  assert.deepEqual(writes, [])
+  assert.equal((await load("account-a")).cloud?.state, local)
+  assert.deepEqual(writes, ["account-a"])
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+})
+
+test("two accounts checking for an import at once only write one cloud closet", async () => {
+  const { cloud, local, writes, load } = closetFixture()
+  await Promise.all([load("account-a"), load("account-b")])
+  assert.deepEqual(writes, ["account-a"])
+  assert.equal(cloud.get("account-a")?.state, local)
+  assert.equal(cloud.has("account-b"), false)
+})
+
+test("explicitly discarding the local wardrobe releases its unresolved claim", async () => {
+  const { storage, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    writeImport: async () => { throw new Error("interrupted") },
+  }), /interrupted/)
+  assert.ok(storage.getItem(CLOSET_IMPORT_STORAGE_KEY))
+  discardLocalCloset(storage)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("an acknowledgement after an account switch leaves the local copy for the claim owner to clear", async () => {
+  const { storage, cloud, local, writes, load } = closetFixture()
+  let current = "account-a"
+  const result = await load("account-a", {
+    isCurrent: () => current === "account-a",
+    writeImport: async (state, receipt) => {
+      const saved = { state, updatedAt: closetUpdatedAt(receipt) }
+      cloud.set("account-a", saved)
+      current = "account-b"
+      assert.deepEqual(await load(current), { cloud: null, pending: true })
+      return saved
+    },
+  })
+  assert.equal(result.cloud, null)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.deepEqual(writes, [])
+  assert.equal((await load("account-a")).cloud?.state, local)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+})
+
+test("repeated sign-in preserves the account closet and later signed-out wardrobe", async () => {
+  const { storage, local, writes, load } = closetFixture()
+  assert.equal((await load("account-a")).cloud?.state, local)
+  assert.equal((await load("account-a")).cloud?.state, local)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  storage.setItem(CLOSET_STATE_STORAGE_KEY, "new signed-out garment")
+  assert.equal((await load("account-a")).cloud?.state, local)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), "new signed-out garment")
+  assert.deepEqual(writes, ["account-a"])
 })
