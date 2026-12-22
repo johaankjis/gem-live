@@ -2,12 +2,16 @@ import assert from "node:assert/strict"
 import { test, type TestContext } from "node:test"
 import { POST } from "@/app/api/recommend/route"
 import { generateOutfitRecommendations } from "@/lib/wardrobe-intelligence"
+import { mockAdmin } from "./backend/fixtures"
 import { clearWeather, wardrobe } from "./wardrobe-fixture"
 
 const input = { items: wardrobe, weather: clearWeather, occasion: "Casual", limit: 1 }
-const request = (body: string) => new Request("http://localhost/api/recommend", { method: "POST", body })
+const request = (body: string) => new Request("http://localhost/api/recommend", {
+  method: "POST", headers: { Authorization: "Bearer alice" }, body,
+})
 
 function mockGemini(t: TestContext, response: () => Promise<Response>, configured = true) {
+  mockAdmin(t)
   const previousKey = process.env.GEMINI_API_KEY
   if (configured) process.env.GEMINI_API_KEY = "gemini-test-placeholder"
   else delete process.env.GEMINI_API_KEY

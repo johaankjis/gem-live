@@ -1,5 +1,15 @@
-import { NextResponse } from "next/server"
-import { callGeminiJson, parseDataUrl } from "@/lib/server/gemini"
+import { z } from "zod"
+import { callGeminiJson } from "@/lib/server/gemini"
+import { geminiConfigured, requireUser } from "@/lib/server/security/firebase"
+import { failure, json, readBody } from "@/lib/server/security/http"
+import { imageBodyLimit, imageSource, validateImage } from "@/lib/server/security/images"
+import { reserve } from "@/lib/server/security/usage"
+
+const schema = z.object({
+  imageDataUrl: imageSource,
+  occasion: z.string().trim().min(1).max(128).optional(),
+  weather: z.string().trim().min(1).max(256).optional(),
+}).strict()
 
 type Alternative = {
   name: string
@@ -24,20 +34,10 @@ function clamp(value: number, min: number, max: number) {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as {
-      imageDataUrl?: string
-      occasion?: string
-      weather?: string
-    }
-
-    if (!body.imageDataUrl) {
-      return NextResponse.json({ error: "imageDataUrl is required" }, { status: 400 })
-    }
-
-    const image = parseDataUrl(body.imageDataUrl)
-    if (!image) {
-      return NextResponse.json({ error: "Invalid imageDataUrl format" }, { status: 400 })
-    }
+    const uid = await requireUser(request, geminiConfigured())
+    const body = await readBody(request, schema, imageBodyLimit)
+    const image = await validateImage(body.imageDataUrl)
+    await reserve(uid, "style")
 
     const occasion = body.occasion ?? "Business Casual"
     const weather = body.weather ?? "Mild"
@@ -79,9 +79,8 @@ export async function POST(request: Request) {
           .slice(0, 4)
       : []
 
-    return NextResponse.json({ scores, recommendations, alternatives })
+    return json({ scores, recommendations, alternatives })
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to run style check"
-    return NextResponse.json({ error: message }, { status: 500 })
+    return failure(error)
   }
 }

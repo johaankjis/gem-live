@@ -1,5 +1,13 @@
-import { NextResponse } from "next/server"
-import { callGeminiJson, parseDataUrl } from "@/lib/server/gemini"
+import { z } from "zod"
+import { callGeminiJson } from "@/lib/server/gemini"
+import { geminiConfigured, requireUser } from "@/lib/server/security/firebase"
+import { failure, json, readBody } from "@/lib/server/security/http"
+import { imageBodyLimit, imageSource, validateImage } from "@/lib/server/security/images"
+import { reserve } from "@/lib/server/security/usage"
+
+const schema = z.object({
+  imageDataUrl: imageSource,
+}).strict()
 
 type ScanItem = {
   name: string
@@ -33,15 +41,10 @@ function sanitizeCategory(input: string): ScanItem["category"] {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { imageDataUrl?: string }
-    if (!body.imageDataUrl) {
-      return NextResponse.json({ error: "imageDataUrl is required" }, { status: 400 })
-    }
-
-    const image = parseDataUrl(body.imageDataUrl)
-    if (!image) {
-      return NextResponse.json({ error: "Invalid imageDataUrl format" }, { status: 400 })
-    }
+    const uid = await requireUser(request, geminiConfigured())
+    const body = await readBody(request, schema, imageBodyLimit)
+    const image = await validateImage(body.imageDataUrl)
+    await reserve(uid, "scan")
 
     const aiResponse = await callGeminiJson<ScanResponse>({
       prompt: [
@@ -59,7 +62,7 @@ export async function POST(request: Request) {
     })
 
     if (aiResponse.imageAccepted === false) {
-      return NextResponse.json({
+      return json({
         imageAccepted: false,
         rejectionReason:
           aiResponse.rejectionReason?.trim() ||
@@ -82,9 +85,8 @@ export async function POST(request: Request) {
         confidence: clamp(Number(item.confidence ?? 65), 1, 100),
         approved: true,
       }))
-    return NextResponse.json({ imageAccepted: true, items: sanitizedItems })
+    return json({ imageAccepted: true, items: sanitizedItems })
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to scan image"
-    return NextResponse.json({ error: message }, { status: 500 })
+    return failure(error)
   }
 }

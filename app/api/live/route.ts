@@ -1,12 +1,8 @@
-import { NextResponse } from "next/server"
-import type { ClothingItem } from "@/lib/data"
 import { callGeminiJson } from "@/lib/server/gemini"
-
-type LiveRequest = {
-  mode?: "scan" | "outfit-build" | "style-check"
-  prompt?: string
-  items?: ClothingItem[]
-}
+import { optionalGeminiUser } from "@/lib/server/security/firebase"
+import { failure, json, MiB, readBody } from "@/lib/server/security/http"
+import { liveSchema } from "@/lib/server/security/inventory"
+import { reserve } from "@/lib/server/security/usage"
 
 type LiveResponse = {
   assistantMessage: string
@@ -23,8 +19,17 @@ const FALLBACK: LiveResponse = {
 }
 
 export async function POST(request: Request) {
+  let body
   try {
-    const body = (await request.json()) as LiveRequest
+    body = await readBody(request, liveSchema, 4 * MiB)
+    const uid = await optionalGeminiUser(request)
+    if (!uid) return json(FALLBACK)
+    await reserve(uid, "live")
+  } catch (error) {
+    return failure(error)
+  }
+
+  try {
     const mode = body.mode ?? "scan"
     const prompt = body.prompt ?? "Give me quick suggestions for what matches this piece."
 
@@ -50,7 +55,7 @@ export async function POST(request: Request) {
       maxOutputTokens: 900,
     })
 
-    return NextResponse.json({
+    return json({
       assistantMessage: response.assistantMessage ?? FALLBACK.assistantMessage,
       matchSuggestions:
         Array.isArray(response.matchSuggestions) && response.matchSuggestions.length > 0
@@ -58,6 +63,6 @@ export async function POST(request: Request) {
           : FALLBACK.matchSuggestions,
     })
   } catch {
-    return NextResponse.json(FALLBACK)
+    return json(FALLBACK)
   }
 }
