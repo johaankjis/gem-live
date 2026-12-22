@@ -163,6 +163,7 @@ pnpm test
 pnpm build
 pnpm test:rules     # needs Java 25
 pnpm test:browser   # needs Chromium
+pnpm test:accounts  # needs Java 25 and Chromium; synthetic accounts, local Firestore emulator
 ```
 
 None of these needs credentials or calls a paid provider. Unit tests stub providers, rule tests use the local `demo-gem-live` emulators, and the browser configuration blanks the integration keys. CI also starts the production build and checks that protected routes refuse anonymous requests. The Playwright suite runs on desktop and mobile Chromium. The closet stage viewer case runs on desktop only. ESLint reports warnings but no errors.

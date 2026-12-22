@@ -10,6 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit --incremental false",
     "test": "node --import tsx --test \"tests/**/*.test.ts\"",
     "test:browser": "playwright test",
+    "test:accounts": "firebase emulators:exec --config firebase.accounts.json --only firestore --project demo-gem-live \"playwright test --config playwright.account.config.ts\"",
     "test:rules": "firebase emulators:exec --only firestore,storage --project demo-gem-live \"node --import tsx --test tests/firebase/*.rules.ts\""
   },
   "dependencies": {
