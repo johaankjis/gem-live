@@ -245,7 +245,10 @@ function closetFixture() {
       withStorageLock: withLock,
       isCurrent: () => true,
       parseLocal: (raw) => raw,
-      isDefiniteFailure: (error) => error instanceof Error && error.message === "rejected",
+      classifyFailure: (error) => {
+        const message = error instanceof Error ? error.message : ""
+        return message === "rejected" || message === "conflict" ? message : "unknown"
+      },
       writeImport: async (state, receipt) => {
         assert.ok(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), "claim precedes every write")
         writes.push(uid)
@@ -293,6 +296,42 @@ test("a definite rejection keeps the local wardrobe and lets a different account
   assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
   assert.equal((await load("account-b")).cloud?.state, local)
   assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+})
+
+test("a conflict caused by the import's own repeated commit completes the import", async () => {
+  const { storage, cloud, local, load } = closetFixture()
+  const result = await load("account-a", {
+    writeImport: async (state, receipt) => {
+      cloud.set("account-a", { state, updatedAt: closetUpdatedAt(receipt) })
+      throw new Error("conflict")
+    },
+  })
+  assert.equal(result.cloud?.state, local)
+  assert.equal(result.pending, false)
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("a conflict with another device's closet loads it and keeps the local wardrobe", async () => {
+  const { storage, cloud, local, load } = closetFixture()
+  const result = await load("account-a", {
+    writeImport: async () => {
+      cloud.set("account-a", { state: "other device" })
+      throw new Error("conflict")
+    },
+  })
+  assert.equal(result.cloud?.state, "other device")
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+})
+
+test("a conflict that cannot be checked keeps the claim", async () => {
+  const { storage, local, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    writeImport: async () => { throw new Error("conflict") },
+  }), /conflict/)
+  assert.deepEqual(await load("account-b"), { cloud: null, pending: true })
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
 })
 
 test("a claim storage failure prevents the import write and leaves the wardrobe intact", async () => {

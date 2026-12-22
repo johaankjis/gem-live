@@ -32,6 +32,7 @@ import {
   shouldImportLocalCloset,
   type BrowserIdentity,
   type ClosetRead,
+  type ImportFailure,
 } from "@/lib/client/closet-sync"
 import {
   firebaseAuth,
@@ -249,10 +250,11 @@ function withClosetImportLock<T>(task: () => T | Promise<T>): Promise<T> {
   return navigator.locks.request("closet-copilot-import", task)
 }
 
-function isDefiniteImportFailure(error: unknown) {
-  return error instanceof Error && "code" in error &&
-    ["aborted", "already-exists", "failed-precondition", "invalid-argument", "permission-denied", "unauthenticated"]
-      .some((code) => code === error.code)
+function classifyImportFailure(error: unknown): ImportFailure {
+  const code = error instanceof Error && "code" in error ? error.code : undefined
+  if (code === "invalid-argument" || code === "permission-denied" || code === "unauthenticated") return "rejected"
+  if (code === "aborted" || code === "already-exists" || code === "failed-precondition") return "conflict"
+  return "unknown"
 }
 
 function mediaSessionStorage() {
@@ -435,13 +437,13 @@ function ClosetIdentityProvider({
             const local = normalizeState(parseLocalState(raw))
             return local.items.length || local.outfits.length ? local : null
           },
-          isDefiniteFailure: isDefiniteImportFailure,
+          classifyFailure: classifyImportFailure,
           writeImport: (local, receipt) => {
             if (!database || !isCurrentRead() || !shouldImportLocalCloset(getCurrentIdentity(), read)) {
               throw new Error("Closet session changed")
             }
-            // With one attempt, a definitive rejection cannot conceal an
-            // earlier ambiguous commit. The existing sync retry takes a fresh read.
+            // With one attempt, a rejection cannot conceal an earlier ambiguous
+            // commit. The existing sync retry takes a fresh read.
             return runTransaction(database, async (transaction) => {
               if (!isCurrentRead()) throw new Error("Closet session changed")
               const latest = await transaction.get(ref)

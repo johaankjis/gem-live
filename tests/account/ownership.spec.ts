@@ -140,8 +140,31 @@ test.describe("importing the signed-out wardrobe", () => {
     await commit
     expect(await cloudCloset(uid)).toEqual(["Signed-out garment"])
     expect(await app.localGarments()).toEqual(["Signed-out garment"])
+    // Leave first. Removing the route would send the held request a second time.
+    await app.page.goto("about:blank")
     await app.page.unroute(isCommit)
   }
+
+  test("is finished when its commit is delivered twice and the second answer is a conflict", async ({ app }) => {
+    const [uid, other] = [newAccount("repeated"), newAccount("other")]
+    const answers: number[] = []
+    await app.page.route((url) => url.pathname.endsWith(":commit"), async (route) => {
+      answers.push((await route.fetch()).status())
+      const repeated = await route.fetch()
+      answers.push(repeated.status())
+      await route.fulfill({ response: repeated })
+    })
+    await app.open("/closet", { storage: signedOutWardrobe })
+    await app.switchTo(uid)
+    await app.sees("1 items in your wardrobe")
+    expect(answers).toEqual([200, 409])
+    expect(await cloudCloset(uid)).toEqual(["Signed-out garment"])
+    await expect.poll(() => app.localGarments()).toEqual([])
+
+    await app.switchTo(other)
+    await app.sees("0 items in your wardrobe")
+    expect((await cloudCloset(other)) ?? []).toEqual([])
+  })
 
   test("is finished by the same account after an interruption", async ({ app }) => {
     const uid = newAccount("interrupted")
@@ -165,9 +188,10 @@ test.describe("importing the signed-out wardrobe", () => {
     await app.switchTo(uid)
     await attempt
 
-    // Fresh page, signed out. open() navigates, which cancels the held request.
-    await app.open("/scan")
+    // Leave first. Removing the route would send the held request.
+    await app.page.goto("about:blank")
     await app.page.unroute(isCommit)
+    await app.open("/scan")
     await app.submitGarment("Later garment", photoFile())
     await expect.poll(() => app.localGarments()).toEqual(["Later garment", "Signed-out garment"])
     expect(await cloudCloset(uid)).toBeNull()

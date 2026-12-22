@@ -31,6 +31,11 @@ export function discardLocalCloset(storage: StorageLike) {
 
 type ClosetImportClaim = { uid: string; fingerprint: string; receipt: string }
 type CloudCloset<T> = { state: T; updatedAt?: string }
+/**
+ * What a failed import says about the cloud closet. A conflict may answer a repeat
+ * of a commit that already succeeded, so it does not show that nothing was saved.
+ */
+export type ImportFailure = "rejected" | "conflict" | "unknown"
 type RunWithLock = <T>(task: () => Promise<T> | T) => Promise<T>
 
 const receiptPattern = /^[a-f0-9]{32}$/
@@ -73,7 +78,7 @@ async function fingerprintCloset(raw: string): Promise<string> {
 
 export async function reconcileClosetImport<T>({
   uid, cloud: initialCloud, readCloud, isCurrent, storage, withImportLock, withStorageLock, parseLocal, writeImport,
-  isDefiniteFailure,
+  classifyFailure,
 }: {
   uid: string
   cloud: CloudCloset<T> | null
@@ -85,7 +90,7 @@ export async function reconcileClosetImport<T>({
   withStorageLock: RunWithLock
   parseLocal: (raw: string) => T | null
   writeImport: (local: T, receipt: string) => Promise<CloudCloset<T>>
-  isDefiniteFailure: (error: unknown) => boolean
+  classifyFailure: (error: unknown) => ImportFailure
 }): Promise<{ cloud: CloudCloset<T> | null; pending: boolean }> {
   if (!isCurrent()) return { cloud: initialCloud, pending: false }
   const existingClaim = readClaim(storage)
@@ -149,10 +154,14 @@ export async function reconcileClosetImport<T>({
     try {
       result = await writeImport(prepared.local, prepared.claim.receipt)
     } catch (error) {
+      const failure = classifyFailure(error)
       // Release a new claim only for a definite rejection. A retry of an old
       // claim cannot rule out a commit from the earlier attempt.
-      if (!claim && isDefiniteFailure(error)) storage.removeItem(CLOSET_IMPORT_STORAGE_KEY)
-      throw error
+      if (!claim && failure === "rejected") storage.removeItem(CLOSET_IMPORT_STORAGE_KEY)
+      // After a conflict, the receipt in the saved closet tells whose commit it was.
+      const saved = failure === "conflict" && isCurrent() ? await readCloud() : null
+      if (!saved) throw error
+      result = saved
     }
 
     if (!isCurrent()) return current
@@ -160,7 +169,7 @@ export async function reconcileClosetImport<T>({
       return { cloud: result, pending: !await clearAcknowledgedImport(prepared.claim) }
     }
     if (claim) return { cloud: result, pending: true }
-    // This transaction observed a different closet before attempting its write.
+    // Another device created this closet, and this import can no longer be saved.
     storage.removeItem(CLOSET_IMPORT_STORAGE_KEY)
     return { cloud: result, pending: false }
   })
