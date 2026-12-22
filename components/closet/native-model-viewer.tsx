@@ -75,8 +75,17 @@ type RuntimeModelViewerElement = HTMLElement & {
 
 function proxiedAssetUrl(url?: string) {
   if (!url) return undefined
-  if (url.startsWith("/")) return url
+  // Local, blob and data assets render directly; cross-origin assets go
+  // through the same-origin proxy, which applies the server-side
+  // approved-host policy. Any other scheme is never handed to the viewer.
+  if (url.startsWith("/") && !url.startsWith("//")) return url
   if (url.startsWith("data:") || url.startsWith("blob:")) return url
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
+  } catch {
+    return undefined
+  }
   return `/api/wardrobe/model/asset?url=${encodeURIComponent(url)}`
 }
 
@@ -323,7 +332,7 @@ export function NativeModelViewer({
 
   const modelViewerRef = React.useRef<RuntimeModelViewerElement | null>(null)
   const [faceRenderSrc, setFaceRenderSrc] = React.useState<string | undefined>(undefined)
-  const modelSrc = proxiedAssetUrl(src) ?? src
+  const modelSrc = proxiedAssetUrl(src) ?? ""
   const posterSrc = proxiedAssetUrl(poster)
   const faceSrc = proxiedAssetUrl(faceOverlayUrl)
 

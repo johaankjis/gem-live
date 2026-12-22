@@ -13,8 +13,16 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { firebaseAuth } from "@/lib/firebase/client"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 import { NativeModelViewer } from "./native-model-viewer"
+
+// Attach the signed-in user's Firebase ID token (when available) so the
+// task-polling route can verify ownership. Never put tokens in the URL.
+async function authHeaders(): Promise<Record<string, string>> {
+  const token = await firebaseAuth?.currentUser?.getIdToken().catch(() => undefined)
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
 
 function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
   const normalized = status?.trim().toLowerCase()
@@ -60,6 +68,7 @@ export function ItemDetailDrawer({
       setIsRefreshingModel(true)
       const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
         cache: "no-store",
+        headers: await authHeaders(),
       })
       const payload = (await response.json()) as {
         error?: string
@@ -104,9 +113,9 @@ export function ItemDetailDrawer({
   }
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Each selection must refresh its expiring provider asset, including when returning to a previous task.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Each selection (and each reopen) must refresh its expiring provider asset before the interactive model renders, matching the stage panel's gating.
     setRefreshedTaskKey(null)
-  }, [taskKey])
+  }, [taskKey, open])
 
   useEffect(() => {
     if (!open) return

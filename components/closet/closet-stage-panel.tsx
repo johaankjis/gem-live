@@ -5,8 +5,16 @@ import { Layers3, Loader2, RefreshCw, Shirt } from "lucide-react"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { firebaseAuth } from "@/lib/firebase/client"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 import { NativeModelViewer } from "./native-model-viewer"
+
+// Attach the signed-in user's Firebase ID token (when available) so the
+// task-polling route can verify ownership. Never put tokens in the URL.
+async function authHeaders(): Promise<Record<string, string>> {
+  const token = await firebaseAuth?.currentUser?.getIdToken().catch(() => undefined)
+  return token ? { Authorization: `Bearer ${token}` } : {}
+}
 
 function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
   const normalized = status?.trim().toLowerCase()
@@ -47,6 +55,7 @@ export function ClosetStagePanel({
       setIsRefreshingModel(true)
       const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
         cache: "no-store",
+        headers: await authHeaders(),
       })
       const payload = (await response.json()) as {
         error?: string
