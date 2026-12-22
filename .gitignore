@@ -19,3 +19,10 @@ pnpm-debug.log*
 
 # macOS
 .DS_Store
+
+# Firebase emulator and browser test output
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+playwright-report/
+test-results/

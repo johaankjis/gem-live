@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit --incremental false",
-    "test": "node --import tsx --test \"tests/**/*.test.ts\""
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
+    "test:browser": "playwright test",
+    "test:rules": "firebase emulators:exec --only firestore,storage --project demo-gem-live \"node --import tsx --test tests/firebase/*.rules.ts\""
   },
   "dependencies": {
     "@google/genai": "^1.44.0",
