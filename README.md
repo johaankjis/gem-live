@@ -118,7 +118,7 @@ Use non-sensitive photos until access, provider retention and consent have been 
 | Data | Where it goes |
 | --- | --- |
 | Signed-out closet and outfits, including item photos | Browser `localStorage`. |
-| Live captures and body scan captures | Browser `localStorage`, even when signed in. Signing out does not clear them. |
+| Live captures, body-scan photos, and scan tasks | Browser `localStorage`, scoped to the signed-in account or signed-out use. When you sign in from a signed-out session, media moves to your account wherever that account has no saved entry. Signing out hides the account's media. |
 | Signed-in closet and outfits, including item photos | Firestore. On first sign-in with no saved closet, the browser's local closet is uploaded to that account. |
 | Garment source images | Firebase Storage. The download URL, which works without sign-in, is passed to Tripo. |
 | Inventory metadata | Posted by the signed-in dashboard to this app's `/api/recommend`. The dashboard omits photos, source images and model data. |

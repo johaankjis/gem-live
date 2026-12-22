@@ -5,6 +5,8 @@ export type FaceBakeRequestOptions = {
   fetchImpl?: typeof fetch
   getToken?: () => Promise<string | null>
   prepareFace?: typeof prepareFaceImageForBake
+  signal?: AbortSignal
+  isCurrent?: () => boolean
 }
 
 export async function requestFaceBakedBodyModel(
@@ -24,11 +26,16 @@ export async function requestFaceBakedBodyModel(
   const preparedFace = await prepareFace(params.faceImageDataUrl, {
     modelMetadata: params.modelMetadata,
   })
+  options?.signal?.throwIfAborted()
+  if (options?.isCurrent && !options.isCurrent()) {
+    throw new DOMException("The active account changed.", "AbortError")
+  }
 
   const response = await authenticatedFetch(
     "/api/body-scan/model/face-texture",
     {
       method: "POST",
+      signal: options?.signal,
       headers: {
         "Content-Type": "application/json",
       },

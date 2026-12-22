@@ -5,6 +5,22 @@ export const BODY_SCAN_TASK_STORAGE_KEY = "body-scan:task"
 export const LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY = "live-body-scan:capture-assets"
 export const LIVE_BODY_SCAN_TASK_STORAGE_KEY = "live-body-scan:task"
 
+const BODY_SCAN_STORAGE_KEYS = [
+  BODY_SCAN_CAPTURE_STORAGE_KEY,
+  BODY_SCAN_TASK_STORAGE_KEY,
+  LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY,
+  LIVE_BODY_SCAN_TASK_STORAGE_KEY,
+]
+const CAPTURED_MEDIA_STORAGE_KEYS = [LIVE_CAPTURE_STORAGE_KEY, ...BODY_SCAN_STORAGE_KEYS]
+
+export function mediaStorageKey(key: string, uid: string | null): string {
+  return uid === null ? key : `${key}:uid:${encodeURIComponent(uid)}`
+}
+
+export function signedOutMediaToMove(source: string | null, destination: string | null): string | null {
+  return destination === null ? source : null
+}
+
 export const MAX_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/jpeg",
@@ -68,16 +84,35 @@ export function safeRemoveStorageItem(key: string, storage?: StorageLike | null)
   }
 }
 
-export function clearBodyScanLocalStorage(storage?: StorageLike | null): void {
-  safeRemoveStorageItem(BODY_SCAN_CAPTURE_STORAGE_KEY, storage)
-  safeRemoveStorageItem(BODY_SCAN_TASK_STORAGE_KEY, storage)
-  safeRemoveStorageItem(LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY, storage)
-  safeRemoveStorageItem(LIVE_BODY_SCAN_TASK_STORAGE_KEY, storage)
+export function moveSignedOutMediaValue(
+  key: string,
+  uid: string,
+  storage: StorageLike
+): "skipped" | "moved" | "failed" {
+  try {
+    const destination = mediaStorageKey(key, uid)
+    const value = signedOutMediaToMove(storage.getItem(key), storage.getItem(destination))
+    if (value === null) return "skipped"
+
+    storage.setItem(destination, value)
+    storage.removeItem(key)
+    return "moved"
+  } catch {
+    return "failed"
+  }
 }
 
-export function clearCapturedMediaLocalStorage(storage?: StorageLike | null): void {
-  safeRemoveStorageItem(LIVE_CAPTURE_STORAGE_KEY, storage)
-  clearBodyScanLocalStorage(storage)
+export function moveSignedOutMedia(uid: string, storage?: StorageLike | null): boolean {
+  const target = resolveStorage(storage)
+  if (!target) return false
+  return CAPTURED_MEDIA_STORAGE_KEYS.map((key) => moveSignedOutMediaValue(key, uid, target)).includes("failed")
+}
+
+export function clearCapturedMediaLocalStorage(uid: string | null = null, storage?: StorageLike | null): void {
+  for (const key of CAPTURED_MEDIA_STORAGE_KEYS) {
+    safeRemoveStorageItem(mediaStorageKey(key, uid), storage)
+    if (uid !== null) safeRemoveStorageItem(key, storage)
+  }
 }
 
 export type ParsedImageDataUrl = {

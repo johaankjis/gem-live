@@ -1,8 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { AlertCircle, Download, Shield, Trash2, User, Palette, Thermometer } from "lucide-react"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Download, Shield, Trash2, User, Palette, Thermometer } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -37,7 +36,6 @@ export function SettingsContent() {
     user,
     authReady,
     isSyncing,
-    syncError,
     items,
     outfits,
     liveCaptures,
@@ -57,7 +55,7 @@ export function SettingsContent() {
       await signInWithGoogle()
       toast({
         title: "Signed in",
-        description: "Your wardrobe now syncs with Firestore.",
+        description: "Connected to your Firebase account.",
       })
     } catch (error) {
       toast({
@@ -117,7 +115,9 @@ export function SettingsContent() {
     clearAllCapturedMedia()
     toast({
       title: "Captured media cleared",
-      description: "Removed queued live captures and saved body-scan photos from this browser.",
+      description: user
+        ? "Cleared this account’s and signed-out live captures, body-scan photos, and scan tasks from this browser."
+        : "Cleared signed-out live captures, body-scan photos, and scan tasks from this browser.",
     })
   }
 
@@ -162,7 +162,7 @@ export function SettingsContent() {
               <p className="font-medium">{user?.displayName ?? "Guest User"}</p>
               <p className="text-sm text-muted-foreground">{user?.email ?? "Not signed in"}</p>
               <Badge variant="secondary" className="mt-1 text-[10px]">
-                {user ? "Firebase Synced" : "Local Mode"}
+                {user ? "Firebase Account" : "Local Mode"}
               </Badge>
             </div>
           </div>
@@ -178,13 +178,6 @@ export function SettingsContent() {
               </Badge>
             )}
           </div>
-          {syncError ? (
-            <Alert variant="destructive">
-              <AlertCircle className="size-4" />
-              <AlertTitle>Sync warning</AlertTitle>
-              <AlertDescription>{syncError}</AlertDescription>
-            </Alert>
-          ) : null}
           {user ? (
             <Button variant="outline" className="w-full sm:w-auto" onClick={handleSignOut} disabled={isSyncing}>
               Sign Out
@@ -353,9 +346,9 @@ export function SettingsContent() {
         <CardContent className="space-y-4">
           <div className="rounded-lg bg-secondary/40 p-3 text-xs leading-5 text-muted-foreground space-y-1.5">
             <p>
-              <span className="font-medium text-foreground">Local storage:</span> Wardrobe drafts, queued live camera
-              frames ({liveCaptures.length} queued), and body-scan reference photos are stored in this browser until you
-              remove them.
+              <span className="font-medium text-foreground">Browser storage:</span> Queued live camera frames
+              ({liveCaptures.length} queued), body-scan photos, and scan tasks are kept separately for each account
+              and for signed-out use.
             </p>
             <p>
               <span className="font-medium text-foreground">Cloud sync &amp; AI features:</span> When signed in, closet
@@ -370,7 +363,7 @@ export function SettingsContent() {
               <Download className="size-3.5" />
               Export My Data
             </Button>
-            <Button type="button" variant="outline" className="gap-1.5" onClick={handleClearCapturedMedia}>
+            <Button type="button" variant="outline" className="gap-1.5" onClick={handleClearCapturedMedia} disabled={!authReady}>
               <Trash2 className="size-3.5" />
               Clear Captured Media
             </Button>
@@ -388,8 +381,8 @@ export function SettingsContent() {
           </div>
 
           <p className="text-xs text-muted-foreground">
-            Export downloads your closet items, outfits, and preferences as JSON. Clear Captured Media removes queued
-            live captures and body-scan photos from this browser without deleting saved closet items.
+            Export downloads your closet items, outfits, and preferences as JSON. Clear Captured Media removes live
+            captures, body-scan photos, and scan tasks {user ? "for this account and signed-out use" : "for signed-out use"}.
           </p>
         </CardContent>
       </Card>

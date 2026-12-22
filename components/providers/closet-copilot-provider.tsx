@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react"
@@ -15,7 +16,16 @@ import {
   signOut as firebaseSignOut,
   type User,
 } from "firebase/auth"
-import { doc, getDoc, setDoc } from "firebase/firestore"
+import { doc, getDocFromServer, runTransaction, setDoc } from "firebase/firestore"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
+import {
+  canWriteCloudCloset,
+  isCurrentIdentity,
+  shouldImportLocalCloset,
+  type BrowserIdentity,
+  type ClosetRead,
+} from "@/lib/client/closet-sync"
 import {
   firebaseAuth,
   firestoreDb,
@@ -26,6 +36,8 @@ import {
   clearCapturedMediaLocalStorage,
   CLOSET_STATE_STORAGE_KEY,
   LIVE_CAPTURE_STORAGE_KEY,
+  mediaStorageKey,
+  moveSignedOutMedia,
   safeGetStorageItem,
   safeRemoveStorageItem,
   safeSetStorageItem,
@@ -99,9 +111,9 @@ type ClosetCopilotContextValue = {
   styleScore: number
   user: AuthUser | null
   authReady: boolean
+  isIdentityCurrent: () => boolean
   storageHydrated: boolean
   isSyncing: boolean
-  syncError: string | null
   isFirebaseConfigured: boolean
   addItems: (incomingItems: ClothingItem[]) => void
   updateItem: (itemId: string, update: ItemUpdate) => void
@@ -148,9 +160,9 @@ function writeLocalState(state: PersistedState) {
   return safeSetStorageItem(CLOSET_STATE_STORAGE_KEY, JSON.stringify(state))
 }
 
-function readLiveCaptureState(): PersistedLiveCaptureState | null {
+function readLiveCaptureState(key: string): PersistedLiveCaptureState | null {
   try {
-    const raw = safeGetStorageItem(LIVE_CAPTURE_STORAGE_KEY)
+    const raw = safeGetStorageItem(key)
     if (!raw) return null
     return JSON.parse(raw) as PersistedLiveCaptureState
   } catch {
@@ -158,8 +170,8 @@ function readLiveCaptureState(): PersistedLiveCaptureState | null {
   }
 }
 
-function writeLiveCaptureState(state: PersistedLiveCaptureState) {
-  return safeSetStorageItem(LIVE_CAPTURE_STORAGE_KEY, JSON.stringify(state))
+function writeLiveCaptureState(key: string, state: PersistedLiveCaptureState) {
+  return safeSetStorageItem(key, JSON.stringify(state))
 }
 
 function isDemoItem(item: ClothingItem) {
@@ -210,113 +222,188 @@ function userStateDoc(uid: string) {
   return doc(firestoreDb, "users", uid, "private", "closetState")
 }
 
+type AuthIdentity = BrowserIdentity & {
+  generation: number
+  user: AuthUser | null
+}
+
 export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
-  const [items, setItems] = useState<ClothingItem[]>([])
-  const [outfits, setOutfits] = useState<Outfit[]>([])
-  const [liveCaptures, setLiveCaptures] = useState<LiveCapture[]>([])
-  const [weather] = useState<WeatherSnapshot>(DEFAULT_WEATHER)
-  const [hydrated, setHydrated] = useState(false)
-  const [authReady, setAuthReady] = useState(false)
-  const [isSyncing, setIsSyncing] = useState(false)
-  const [syncError, setSyncError] = useState<string | null>(null)
-  const [user, setUser] = useState<AuthUser | null>(null)
+  const [identity, setIdentity] = useState<AuthIdentity>()
+  const currentIdentity = useRef<AuthIdentity | undefined>(undefined)
 
   useEffect(() => {
     let active = true
 
-    const applyState = (state: PersistedState | null) => {
-      const normalized = normalizeState(state)
-      setItems(normalized.items)
-      setOutfits(normalized.outfits)
-      setLiveCaptures(normalizeLiveCaptureState(readLiveCaptureState()))
+    const applyIdentity = (firebaseUser: User | null) => {
+      const uid = firebaseUser?.uid ?? null
+      if (!active || uid !== (firebaseAuth?.currentUser?.uid ?? null)) return
+
+      const previous = currentIdentity.current
+      if (previous?.uid === uid) return
+
+      const next = { uid, user: toAuthUser(firebaseUser), generation: (previous?.generation ?? -1) + 1 }
+      currentIdentity.current = next
+
+      // Only a known signed-out session can hand its media to the next account.
+      if (previous?.uid === null && uid !== null && moveSignedOutMedia(uid)) {
+        toast({
+          title: "Could not move all signed-out media",
+          description: "Media that could not be saved for your account was kept in signed-out storage.",
+        })
+      }
+
+      setIdentity(next)
     }
 
-    if (!isFirebaseConfigured || !firebaseAuth) {
-      applyState(readLocalState())
-      if (active) {
-        // eslint-disable-next-line react-hooks/set-state-in-effect -- Read browser storage after hydration before marking persisted state safe to write.
-        setAuthReady(true)
-        setHydrated(true)
-      }
-      return () => {
-        active = false
-      }
-    }
-
-    const unsubscribe = onAuthStateChanged(firebaseAuth, (firebaseUser) => {
-      void (async () => {
-        if (!active) return
-
-        setIsSyncing(true)
-        setSyncError(null)
-        setHydrated(false)
-        setUser(toAuthUser(firebaseUser))
-
-        try {
-          if (firebaseUser && firestoreDb) {
-            const snapshot = await getDoc(userStateDoc(firebaseUser.uid))
-
-            if (snapshot.exists()) {
-              applyState(snapshot.data() as PersistedState)
-            } else {
-              const local = readLocalState()
-              const normalized = normalizeState(local)
-              setItems(normalized.items)
-              setOutfits(normalized.outfits)
-              setLiveCaptures(normalizeLiveCaptureState(readLiveCaptureState()))
-
-              await setDoc(
-                userStateDoc(firebaseUser.uid),
-                removeUndefinedDeep({
-                  items: normalized.items,
-                  outfits: normalized.outfits,
-                  updatedAt: new Date().toISOString(),
-                }),
-                { merge: true }
-              )
-            }
-          } else {
-            applyState(readLocalState())
-          }
-        } catch {
-          if (active) {
-            setSyncError("Could not sync with Firestore. Using local browser state for now.")
-          }
-          applyState(readLocalState())
-        } finally {
-          if (active) {
-            setAuthReady(true)
-            setHydrated(true)
-            setIsSyncing(false)
-          }
-        }
-      })()
-    })
+    const unsubscribe = firebaseAuth
+      ? onAuthStateChanged(firebaseAuth, applyIdentity)
+      : undefined
+    if (!firebaseAuth) applyIdentity(null)
 
     return () => {
       active = false
-      unsubscribe()
+      currentIdentity.current = undefined
+      unsubscribe?.()
     }
   }, [])
 
-  useEffect(() => {
-    if (!hydrated) return
+  const getCurrentIdentity = useCallback(() => {
+    const current = currentIdentity.current
+    return current?.uid === (firebaseAuth?.currentUser?.uid ?? null) ? current : undefined
+  }, [])
 
-    const payload: PersistedState = {
-      items,
-      outfits,
-      updatedAt: new Date().toISOString(),
+  // Reset mounted pages and their temporary state on every account transition.
+  return (
+    <ClosetIdentityProvider
+      key={identity?.generation ?? (firebaseAuth ? -1 : 0)}
+      identity={identity}
+      getCurrentIdentity={getCurrentIdentity}
+    >
+      {children}
+    </ClosetIdentityProvider>
+  )
+}
+
+function ClosetIdentityProvider({
+  identity,
+  getCurrentIdentity,
+  children,
+}: {
+  identity: AuthIdentity | undefined
+  getCurrentIdentity: () => AuthIdentity | undefined
+  children: ReactNode
+}) {
+  const [items, setItems] = useState<ClothingItem[]>([])
+  const [outfits, setOutfits] = useState<Outfit[]>([])
+  const [liveCaptures, setLiveCaptures] = useState<LiveCapture[]>([])
+  const [weather] = useState<WeatherSnapshot>(DEFAULT_WEATHER)
+  const [localLoaded, setLocalLoaded] = useState(false)
+  const [liveCapturesLoaded, setLiveCapturesLoaded] = useState(false)
+  const [cloudRead, setCloudRead] = useState<ClosetRead | null>(null)
+  const [readAttempt, setReadAttempt] = useState(0)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const loadedCloudState = useRef<{ items: ClothingItem[]; outfits: Outfit[] } | null>(null)
+  const user = identity?.user ?? null
+  const uid = user?.uid ?? null
+  const authReady = identity !== undefined
+  const liveCaptureKey = mediaStorageKey(LIVE_CAPTURE_STORAGE_KEY, uid)
+  const hydrated = user ? cloudRead !== null : localLoaded
+  const isSyncing = Boolean(user && !cloudRead)
+  const isIdentityCurrent = useCallback(
+    () => Boolean(identity && isCurrentIdentity(getCurrentIdentity(), identity)),
+    [getCurrentIdentity, identity]
+  )
+  const canEditCloset = useCallback(
+    () => user ? canWriteCloudCloset(getCurrentIdentity(), cloudRead) : localLoaded && isIdentityCurrent(),
+    [cloudRead, getCurrentIdentity, isIdentityCurrent, localLoaded, user]
+  )
+
+  useEffect(() => {
+    if (!identity || !isIdentityCurrent()) return
+    const captures = normalizeLiveCaptureState(readLiveCaptureState(liveCaptureKey))
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Read browser storage after auth is known.
+    setLiveCaptures(captures)
+    setLiveCapturesLoaded(true)
+  }, [identity, isIdentityCurrent, liveCaptureKey])
+
+  useEffect(() => {
+    if (!identity || !isIdentityCurrent()) return
+
+    if (!uid) {
+      const local = normalizeState(readLocalState())
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Read browser storage after auth is known.
+      setItems(local.items)
+      setOutfits(local.outfits)
+      setLocalLoaded(true)
+      return
     }
 
-    if (user && firestoreDb) {
-      void setDoc(userStateDoc(user.uid), removeUndefinedDeep(payload), { merge: true })
+    let active = true
+    const isCurrentRead = () => active && isIdentityCurrent()
+
+    void (async () => {
+      try {
+        const ref = userStateDoc(uid)
+        const snapshot = await getDocFromServer(ref)
+        if (!isCurrentRead()) return
+
+        const read: ClosetRead = { identity, outcome: snapshot.exists() ? "exists" : "missing" }
+        let loaded = normalizeState((snapshot.data() as PersistedState | undefined) ?? null)
+        if (firestoreDb && shouldImportLocalCloset(getCurrentIdentity(), read)) {
+          // Recheck absence atomically in case another tab or device created the closet.
+          loaded = await runTransaction(firestoreDb, async (transaction) => {
+            if (!isCurrentRead()) throw new Error("Closet session changed")
+            const latest = await transaction.get(ref)
+            if (!isCurrentRead()) throw new Error("Closet session changed")
+            if (latest.exists()) return normalizeState(latest.data() as PersistedState)
+
+            const local = normalizeState(readLocalState())
+            transaction.set(ref, removeUndefinedDeep({ ...local, updatedAt: new Date().toISOString() }))
+            return local
+          })
+        }
+
+        if (!isCurrentRead()) return
+        loadedCloudState.current = loaded
+        setItems(loaded.items)
+        setOutfits(loaded.outfits)
+        setCloudRead(read)
+      } catch {
+        if (isCurrentRead()) setCloudRead({ identity, outcome: "failed" })
+      }
+    })()
+
+    return () => {
+      active = false
+    }
+  }, [getCurrentIdentity, identity, isIdentityCurrent, readAttempt, uid])
+
+  const retryClosetRead = () => {
+    if (!isIdentityCurrent() || cloudRead?.outcome !== "failed") return
+    setCloudRead(null)
+    setReadAttempt((attempt) => attempt + 1)
+  }
+
+  useEffect(() => {
+    if (!isIdentityCurrent()) return
+    if (uid && !canWriteCloudCloset(getCurrentIdentity(), cloudRead)) return
+    if (!uid && !localLoaded) return
+
+    const payload: PersistedState = { items, outfits, updatedAt: new Date().toISOString() }
+    if (uid) {
+      if (loadedCloudState.current?.items === items && loadedCloudState.current.outfits === outfits) return
+
+      let active = true
+      void setDoc(userStateDoc(uid), removeUndefinedDeep(payload), { merge: true })
         .then(() => {
-          setSyncError(null)
+          if (active && isIdentityCurrent()) setSaveError(null)
         })
         .catch(() => {
-          setSyncError("Could not save latest changes to Firestore.")
+          if (active && isIdentityCurrent()) setSaveError("Could not save your latest closet edits to Firestore.")
         })
-      return
+      return () => {
+        active = false
+      }
     }
 
     const result = writeLocalState(payload)
@@ -326,12 +413,17 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
         description: "Clear unused photos or captured media in Settings to keep saving locally.",
       })
     }
-  }, [items, outfits, hydrated, user])
+  }, [cloudRead, getCurrentIdentity, isIdentityCurrent, items, localLoaded, outfits, uid])
 
   useEffect(() => {
-    if (!hydrated) return
+    if (!liveCapturesLoaded || !isIdentityCurrent()) return
 
-    const result = writeLiveCaptureState({
+    if (uid && liveCaptures.length === 0) {
+      safeRemoveStorageItem(liveCaptureKey)
+      return
+    }
+
+    const result = writeLiveCaptureState(liveCaptureKey, {
       liveCaptures,
       updatedAt: new Date().toISOString(),
     })
@@ -341,9 +433,10 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
         description: "Clear older live captures before saving additional frames.",
       })
     }
-  }, [liveCaptures, hydrated])
+  }, [isIdentityCurrent, liveCaptureKey, liveCaptures, liveCapturesLoaded, uid])
 
   const addItems = useCallback((incomingItems: ClothingItem[]) => {
+    if (!canEditCloset()) return
     setItems((prevItems) => {
       const existingIds = new Set(prevItems.map((item) => item.id))
       const uniqueIncoming = incomingItems
@@ -351,9 +444,10 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
         .filter((item) => !existingIds.has(item.id))
       return [...uniqueIncoming, ...prevItems]
     })
-  }, [])
+  }, [canEditCloset])
 
   const updateItem = useCallback((itemId: string, update: ItemUpdate) => {
+    if (!canEditCloset()) return
     setItems((prevItems) => {
       const index = prevItems.findIndex((item) => item.id === itemId)
       if (index === -1) return prevItems
@@ -371,14 +465,16 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       })
       return nextItems
     })
-  }, [])
+  }, [canEditCloset])
 
   const removeItem = useCallback((itemId: string) => {
+    if (!canEditCloset()) return
     setItems((prevItems) => prevItems.filter((item) => item.id !== itemId))
     setOutfits((prevOutfits) => prevOutfits.filter((outfit) => !outfit.items.includes(itemId)))
-  }, [])
+  }, [canEditCloset])
 
   const addLiveCapture = useCallback((capture: LiveCapture) => {
+    if (!liveCapturesLoaded || !isIdentityCurrent()) return
     setLiveCaptures((prevCaptures) => {
       if (prevCaptures.some((entry) => entry.id === capture.id)) {
         return prevCaptures
@@ -388,13 +484,16 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       if (!normalized) return prevCaptures
       return [normalized, ...prevCaptures]
     })
-  }, [])
+  }, [isIdentityCurrent, liveCapturesLoaded])
 
   const removeLiveCapture = useCallback((captureId: string) => {
+    // Scan & Add consumes the source capture after handing the item to the closet.
+    if (!liveCapturesLoaded || !canEditCloset()) return
     setLiveCaptures((prevCaptures) => prevCaptures.filter((capture) => capture.id !== captureId))
-  }, [])
+  }, [canEditCloset, liveCapturesLoaded])
 
   const clearLiveCaptures = useCallback((captureIds?: string[]) => {
+    if (!liveCapturesLoaded || !isIdentityCurrent()) return
     if (!captureIds || captureIds.length === 0) {
       setLiveCaptures([])
       return
@@ -402,22 +501,25 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
     const blockedIds = new Set(captureIds)
     setLiveCaptures((prevCaptures) => prevCaptures.filter((capture) => !blockedIds.has(capture.id)))
-  }, [])
+  }, [isIdentityCurrent, liveCapturesLoaded])
 
   const clearAllCapturedMedia = useCallback(() => {
+    if (!liveCapturesLoaded || !isIdentityCurrent()) return
     setLiveCaptures([])
-    clearCapturedMediaLocalStorage()
-  }, [])
+    clearCapturedMediaLocalStorage(uid)
+  }, [isIdentityCurrent, liveCapturesLoaded, uid])
 
   const clearLocalClosetState = useCallback(() => {
+    if (user || !canEditCloset()) return
     setItems([])
     setOutfits([])
     safeRemoveStorageItem(CLOSET_STATE_STORAGE_KEY)
-  }, [])
+  }, [canEditCloset, user])
 
   const saveRecommendation = useCallback(
     (recommendation: OutfitRecommendation, occasion: string) => {
       const candidate = recommendationToOutfit(recommendation, occasion)
+      if (!canEditCloset()) return candidate
       let resolved = candidate
 
       setOutfits((prevOutfits) => {
@@ -433,11 +535,12 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
       return resolved
     },
-    []
+    [canEditCloset]
   )
 
   const markOutfitWorn = useCallback(
     (outfitId: string, itemIds?: string[]) => {
+      if (!canEditCloset()) return
       const today = new Date().toISOString().slice(0, 10)
       const resolvedItemIds = itemIds ?? outfits.find((entry) => entry.id === outfitId)?.items ?? []
       const wornItemIds = new Set(resolvedItemIds)
@@ -468,7 +571,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
         )
       )
     },
-    [outfits]
+    [canEditCloset, outfits]
   )
 
   const signInWithGoogle = useCallback(async () => {
@@ -499,7 +602,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       authReady,
       storageHydrated: hydrated,
       isSyncing,
-      syncError,
+      isIdentityCurrent,
       isFirebaseConfigured,
       addItems,
       updateItem,
@@ -525,7 +628,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       authReady,
       hydrated,
       isSyncing,
-      syncError,
+      isIdentityCurrent,
       addItems,
       updateItem,
       removeItem,
@@ -543,6 +646,18 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
   return (
     <ClosetCopilotContext.Provider value={value}>
+      {cloudRead?.outcome === "failed" || saveError ? (
+        <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-2 rounded-none">
+          <AlertDescription>
+            {cloudRead?.outcome === "failed"
+              ? "Could not load your cloud closet. Closet edits are not saved while sync is paused."
+              : saveError}
+          </AlertDescription>
+          {cloudRead?.outcome === "failed" ? (
+            <Button size="sm" variant="outline" onClick={retryClosetRead}>Retry closet sync</Button>
+          ) : null}
+        </Alert>
+      ) : null}
       {children}
     </ClosetCopilotContext.Provider>
   )

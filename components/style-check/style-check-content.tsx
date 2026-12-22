@@ -31,7 +31,7 @@ type StyleScores = {
 }
 
 export function StyleCheckContent() {
-  const { user, authReady, isSyncing, isFirebaseConfigured, signInWithGoogle } = useClosetCopilot()
+  const { user, authReady, isIdentityCurrent, isSyncing, isFirebaseConfigured, signInWithGoogle } = useClosetCopilot()
   const [state, setState] = useState<CheckState>("upload")
   const [scores, setScores] = useState<StyleScores | null>(null)
   const [recommendations, setRecommendations] = useState<string[]>([])
@@ -50,6 +50,8 @@ export function StyleCheckContent() {
   }
 
   const analyzeImageDataUrl = async (imageDataUrl: string) => {
+    if (!isIdentityCurrent()) return
+
     if (!user) {
       const message = isFirebaseConfigured
         ? "Sign in with Google to run AI Style Check on this photo."
@@ -96,11 +98,13 @@ export function StyleCheckContent() {
           alternatives?: Array<{ name: string; reason: string }>
         }>(response)) ?? {}
 
+      if (!isIdentityCurrent()) return
       setScores(payload.scores ?? null)
       setRecommendations(Array.isArray(payload.recommendations) ? payload.recommendations : [])
       setAlternatives(Array.isArray(payload.alternatives) ? payload.alternatives : [])
       setState("results")
     } catch (error) {
+      if (!isIdentityCurrent()) return
       const message = error instanceof Error ? error.message : "Could not analyze that image."
       setAnalysisError(message)
       setState("upload")
@@ -124,11 +128,13 @@ export function StyleCheckContent() {
 
     const reader = new FileReader()
     reader.onload = async () => {
+      if (!isIdentityCurrent()) return
       const imageDataUrl = reader.result as string
       setPreviewUrl(imageDataUrl)
       await analyzeImageDataUrl(imageDataUrl)
     }
     reader.onerror = () => {
+      if (!isIdentityCurrent()) return
       setAnalysisError("Could not read the selected file.")
       toast({
         title: "Image upload failed",
