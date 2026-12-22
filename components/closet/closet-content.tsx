@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useMemo, useState } from "react"
+import { useHydrated } from "@/hooks/use-hydrated"
 import { Search, ScanLine, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -23,7 +24,7 @@ const seasons = ["All Seasons", "Summer", "Winter"]
 
 export function ClosetContent() {
   const { items, removeItem } = useClosetCopilot()
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   const [search, setSearch] = useState("")
   const [category, setCategory] = useState("All")
   const [season, setSeason] = useState("All Seasons")
@@ -31,10 +32,6 @@ export function ClosetContent() {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const isMobile = useIsMobile()
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   const categories = useMemo(() => {
     const values = new Set<string>(DEFAULT_CLOTHING_CATEGORIES)
@@ -62,16 +59,10 @@ export function ClosetContent() {
   const hasActiveFilters = search.trim().length > 0 || category !== "All" || season !== "All Seasons"
   const selectedItem = filtered.find((item) => item.id === selectedItemId) ?? filtered[0] ?? null
 
-  useEffect(() => {
-    if (!selectedItem) {
-      setSelectedItemId(null)
-      return
-    }
-
-    if (selectedItem.id !== selectedItemId) {
-      setSelectedItemId(selectedItem.id)
-    }
-  }, [selectedItem, selectedItemId])
+  const visibleItemId = selectedItem?.id ?? null
+  if (visibleItemId !== selectedItemId) {
+    setSelectedItemId(visibleItemId)
+  }
 
   return (
     <div className="p-4 md:p-6 lg:p-8 space-y-5">

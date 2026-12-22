@@ -331,6 +331,7 @@ export function NativeModelViewer({
     let active = true
 
     if (!faceSrc) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Removing the image source resets the imperative model viewer texture.
       setFaceRenderSrc(undefined)
       return () => {
         active = false
@@ -396,9 +397,7 @@ export function NativeModelViewer({
     <div className={`relative ${className ?? ""}`}>
       {React.createElement("model-viewer", {
         key: `${modelSrc}::${faceRenderSrc ?? "no-face"}`,
-        ref: (element: RuntimeModelViewerElement | null) => {
-          modelViewerRef.current = element
-        },
+        ref: modelViewerRef,
         src: modelSrc,
         alt,
         poster: posterSrc,

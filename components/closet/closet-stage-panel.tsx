@@ -91,6 +91,7 @@ export function ClosetStagePanel({
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Each selection must refresh its expiring provider asset, including when returning to a previous task.
     setRefreshedTaskKey(null)
   }, [taskKey])
 
@@ -99,6 +100,7 @@ export function ClosetStagePanel({
     if (item.model3d.provider !== "tripo") return
     if (isRefreshingModel) return
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Provider polling exposes its in-flight status immediately when the selection changes.
     void refreshModelStatus()
   }, [item?.id, item?.model3d?.provider, item?.model3d?.taskId])
 

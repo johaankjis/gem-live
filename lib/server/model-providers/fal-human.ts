@@ -6,7 +6,7 @@ import {
   normalizeTaskStatus,
   type JsonRecord,
 } from "./shared"
-import type { HumanModelProvider } from "./types"
+import type { HumanModelProvider, ModelTaskResult } from "./types"
 
 const FAL_QUEUE_BASE_URL = process.env.FAL_QUEUE_BASE_URL ?? "https://queue.fal.run"
 const FAL_HUMAN_MODEL_ID = process.env.FAL_HUMAN_MODEL_ID ?? "fal-ai/sam-3/3d-body"
@@ -108,7 +108,7 @@ async function falFetchWithMethodFallback(paths: string[], method: "GET") {
   throw lastError ?? new Error("fal request failed")
 }
 
-function parseFalResponse(taskId: string, payload: JsonRecord) {
+function parseFalResponse(taskId: string, payload: JsonRecord): ModelTaskResult {
   const response = getNestedRecord(payload, ["response"]) ?? payload
   const visualization = response.visualization
   const meshes = Array.isArray(response.meshes) ? response.meshes : []
@@ -118,7 +118,7 @@ function parseFalResponse(taskId: string, payload: JsonRecord) {
     .filter((url): url is string => Boolean(url))
 
   return {
-    provider: "fal" as const,
+    provider: "fal",
     taskId,
     // Reaching the result endpoint means the Fal job already completed successfully.
     status: "ready",

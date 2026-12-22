@@ -220,6 +220,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     if (!isFirebaseConfigured || !firebaseAuth) {
       applyState(readLocalState())
       if (active) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect -- Read browser storage after hydration before marking persisted state safe to write.
         setAuthReady(true)
         setHydrated(true)
       }

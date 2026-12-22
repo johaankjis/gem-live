@@ -185,6 +185,7 @@ export function ScanContent() {
     if (liveCaptures.length === 0) return
 
     autoOpenedLiveCaptureRef.current = true
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- A draft requested by the URL can open once the persisted capture has loaded.
     openLiveCaptureDraft(liveCaptures[0])
   }, [draft, isPreparing, liveCaptures, searchParams, canGenerate3d])
 

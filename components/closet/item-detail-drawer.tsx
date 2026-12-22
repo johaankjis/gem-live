@@ -50,10 +50,8 @@ export function ItemDetailDrawer({
   const [isRefreshingModel, setIsRefreshingModel] = useState(false)
   const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
   const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
-  const canRenderInteractiveModel =
-    item?.model3d?.status === "ready" &&
-    Boolean(item.model3d.modelUrl) &&
-    (!taskKey || refreshedTaskKey === taskKey)
+  const model = item?.model3d
+  const canRenderInteractiveModel = !taskKey || refreshedTaskKey === taskKey
 
   const refreshModelStatus = async () => {
     if (!item?.model3d?.taskId) return
@@ -106,6 +104,7 @@ export function ItemDetailDrawer({
   }
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Each selection must refresh its expiring provider asset, including when returning to a previous task.
     setRefreshedTaskKey(null)
   }, [taskKey])
 
@@ -115,6 +114,7 @@ export function ItemDetailDrawer({
     if (item.model3d.provider !== "tripo") return
     if (isRefreshingModel) return
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Provider polling exposes its in-flight status immediately when the selection changes.
     void refreshModelStatus()
   }, [open, item?.id, item?.model3d?.provider, item?.model3d?.taskId])
 
@@ -130,11 +130,11 @@ export function ItemDetailDrawer({
 
         <div className="space-y-6 p-4">
           <div className="aspect-square overflow-hidden rounded-xl bg-secondary/60">
-            {canRenderInteractiveModel ? (
+            {canRenderInteractiveModel && model?.status === "ready" && model.modelUrl ? (
               <NativeModelViewer
-                src={item.model3d.modelUrl}
+                src={model.modelUrl}
                 alt={`${item.name} 3D model`}
-                poster={item.model3d.thumbnailUrl ?? item.image}
+                poster={model.thumbnailUrl ?? item.image}
                 className="relative h-full w-full"
               />
             ) : item.image ? (

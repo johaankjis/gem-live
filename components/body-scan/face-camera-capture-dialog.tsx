@@ -91,6 +91,7 @@ export function FaceCameraCaptureDialog({
     if (!open) {
       stopMediaStream(streamRef.current)
       streamRef.current = null
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Closing the dialog stops the stream and clears the same capture session.
       setPreviewDataUrl(null)
       setErrorMessage(null)
       setIsStartingCamera(false)

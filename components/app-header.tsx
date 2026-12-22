@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
+import { useHydrated } from "@/hooks/use-hydrated"
 import { Search, CloudRain, Sun, Moon } from "lucide-react"
 import { useTheme } from "next-themes"
 import { Button } from "@/components/ui/button"
@@ -30,12 +31,8 @@ export function AppHeader() {
   const { setTheme } = useTheme()
   const { weather, user, signOut, signInWithGoogle, authReady, isSyncing, isFirebaseConfigured } =
     useClosetCopilot()
-  const [mounted, setMounted] = useState(false)
+  const mounted = useHydrated()
   const hasWeather = weather.condition !== "Unavailable"
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   const handleSignIn = async () => {
     try {
