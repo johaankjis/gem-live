@@ -1,20 +1,20 @@
 # Phase 1 verification
 
-**Phase 1 is accepted for local development. It is not production-ready.** The results below are for the application code and tests at `b1644c0f847994c4c91e045b4788f3299dbb0524`. Later documentation-only commits leave both unchanged. Hosted CI results and the review of the final commit are recorded in the pull request. See [deployment blockers](#deployment-blockers).
+**Phase 1 is accepted for local development. It is not production-ready.** The results below are for the application code and tests at `8bf59b53b5b398ee4156dcd4237393db6b40403b`. Later documentation-only commits leave both unchanged. Hosted CI results and the review of the final commit are recorded in the pull request. See [deployment blockers](#deployment-blockers).
 
 ## Local acceptance results
 
-| Check | Result at `b1644c0` |
+| Check | Result at `8bf59b5` |
 | --- | --- |
 | Frozen install | Passed with pnpm 10.32.1. |
 | Typecheck | Passed. |
 | Lint | Passed with 0 errors and 21 warnings. |
-| Unit tests | 192 passed. |
+| Unit tests | 198 passed. |
 | Production build | Passed. |
 | Firebase emulator rule tests | 44 passed. |
 | Production startup checks | All 11 HTTP status assertions matched after the server started. |
 | Playwright | 11 passed and 1 skipped across desktop and mobile Chromium. The saved-model case was skipped on mobile because the closet stage viewer is desktop-only. |
-| Account isolation | 26 passed in desktop Chromium. |
+| Account isolation | 29 passed in desktop Chromium. |
 
 ## Reproduce locally
 
@@ -60,7 +60,7 @@ The workflow has four GitHub Actions jobs, covering build and startup checks, em
 
 ## Browser coverage
 
-The [Playwright suite](../tests/browser/phase1.spec.ts) at `b1644c0` covers signed-out item and outfit persistence, route navigation, missing-credential states and the signed-out Live Vision gate. Its desktop model-viewer case seeds a saved model and synthetic GLB in a post-failure state. The signed-out fixture renders that state without exercising an authenticated poll.
+The [Playwright suite](../tests/browser/phase1.spec.ts) at `8bf59b5` covers signed-out item and outfit persistence, route navigation, missing-credential states and the signed-out Live Vision gate. Its desktop model-viewer case seeds a saved model and synthetic GLB in a post-failure state. The signed-out fixture renders that state without exercising an authenticated poll.
 
 A separate browser worker reported the checks below on `1c2d669b38f87296bb7444e11a553c68f62c77f3`. Later code changes affected account handling, which was checked again as described under [account isolation](#account-isolation). The rest of this table was not repeated by hand afterwards. The worker used Chromium against the loopback app with the indicated fixtures and mocks.
 
@@ -80,7 +80,7 @@ A separate browser worker reported the checks below on `1c2d669b38f87296bb7444e1
 The [account suite](../tests/account) uses synthetic Firebase accounts, a local Firestore emulator and the unmodified [Firestore rules](../firestore.rules). It fails on uncaught page errors and on any request to a live or billable service. It covers these behaviors:
 
 - **Cloud sync.** Nothing is written to a cloud closet until it has been read successfully in that session. A failed read keeps scan drafts, starts no upload or 3D job, and can be retried. Late reads do not reach another account.
-- **Wardrobe import.** The first import into an account without a closet clears the local copy once Firestore confirms it. A refused import keeps the local copy and can be retried. An import interrupted after the commit is finished by the same account and is not given to another one. Signing in again neither duplicates nor overwrites. Signing out returns to a separate local wardrobe.
+- **Wardrobe import.** The first import into an account without a closet clears the local copy once Firestore confirms it. A refused import keeps the local copy and can be retried. An import whose outcome is unknown is finished or retried by the same account, even after a signed-out edit, and is not given to another one. With two tabs open, both show the imported wardrobe. Signing in again neither duplicates nor overwrites. Signing out returns to a separate local wardrobe.
 - **Captured media.** Live captures, body-scan photos and scan tasks are stored per account. Media saved without an account is never moved automatically. The signed-in user can add it, leave it or delete it after confirming.
 - **Late results.** Style-check, scan submission, polling, upload and face-bake results are discarded after an account switch.
 
@@ -96,11 +96,14 @@ Reviews were made by a separate model, read-only, without running the code.
 | --- | --- | --- |
 | `43ca8a1` | All Phase 1 changes | Accepted, no blocking findings. Two account-data findings were then confirmed and treated as blocking. |
 | `d460d68` | The fixes for those findings | Accepted, no blocking findings. |
-| Final commit | Wardrobe import, media consent and the account suite | Recorded in the pull request. |
+| `3f28fab` | Wardrobe import, media consent and the account suite | Not accepted. With two tabs open at sign-in, the second could overwrite the imported closet. Fixed, together with a repeated-commit case found while testing the fix. |
+| Final commit | The corrected import | Recorded in the pull request. |
 
 ## Known limitations
 
-- An import whose result cannot be confirmed leaves the wardrobe in the browser, with a notice, until the original account signs in again or someone clears it in Settings.
+- An import whose result cannot be confirmed leaves the wardrobe in the browser. Other accounts see a notice until the original account signs in again or someone clears it in Settings.
+- If the import did reach the cloud and the local wardrobe was edited before it was confirmed, the local copy is kept with the same notice. It must be exported or cleared by hand.
+- Two tabs or devices that edit the same closet at once do not merge. The last save replaces the item and outfit lists.
 - Automatic import needs Web Locks and Web Crypto, which browsers provide only on HTTPS or localhost. Elsewhere, an account without a closet sees a sync error while a local wardrobe is waiting.
 - While a cloud read has failed, the closet page shows an empty wardrobe below the sync warning.
 - Sign-out is unavailable while the closet is loading.
