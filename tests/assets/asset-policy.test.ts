@@ -43,7 +43,7 @@ test("only exact approved HTTPS hosts pass; suffixes, http, IPs, credentials and
     "https://storage.googleapis.com/demo-bucket/model.glb",
     "https://demo-bucket.firebasestorage.app/model.glb",
   ]) {
-    assert.equal(parseApprovedAssetUrl(url).href, new URL(url).href.replace(/$/, ""), url)
+    assert.equal(parseApprovedAssetUrl(url).href, new URL(url).href, url)
   }
   for (const url of [
     "http://v3.fal.media/files/fixture.glb",
@@ -55,6 +55,7 @@ test("only exact approved HTTPS hosts pass; suffixes, http, IPs, credentials and
     "https://[::1]/files/fixture.glb",
     "https://v3.fal.media:8443/files/fixture.glb",
     "https://storage.googleapis.com/other-bucket/model.glb",
+    "https://firebasestorage.googleapis.com/v0/b/other-bucket/o/model.glb",
     "https://other-bucket.firebasestorage.app/model.glb",
     "not a url",
   ]) {
@@ -153,13 +154,15 @@ test("Range is validated before forwarding and malformed 206 responses are rejec
 })
 
 test("dangerous content types are rejected through the proxy route", async (t) => {
-  mockFetch(t, async () => new Response(bytes("<script>"), { headers: { "content-type": "text/html" } }))
-  const response = await GET(new Request(`http://local.test/api/wardrobe/model/asset?url=${encodeURIComponent(falGlb)}`))
-  assert.equal(response.status, 502)
-  assert.equal((await response.text()).includes("script"), false)
+  for (const contentType of ["text/html", "application/xml"]) {
+    mockFetch(t, async () => new Response(bytes("unexpected content"), { headers: { "content-type": contentType } }))
+    const response = await GET(new Request(`http://local.test/api/wardrobe/model/asset?url=${encodeURIComponent(falGlb)}`))
+    assert.equal(response.status, 502)
+    assert.equal((await response.text()).includes("unexpected content"), false)
+  }
 })
 
-test("asset route proxies approved GLB with private cache and drops upstream cookies/cache headers", async (t) => {
+test("asset route proxies approved GLB with private no-store and drops upstream cookies/cache headers", async (t) => {
   mockFetch(t, async () =>
     new Response(bytes("glTF-syn"), {
       headers: {
@@ -173,7 +176,8 @@ test("asset route proxies approved GLB with private cache and drops upstream coo
   const response = await GET(new Request(`http://local.test/api/wardrobe/model/asset?url=${encodeURIComponent(falGlb)}`))
   assert.equal(response.status, 200)
   assert.equal(response.headers.get("content-type"), "model/gltf-binary")
-  assert.equal(response.headers.get("cache-control"), "private, max-age=300")
+  assert.equal(response.headers.get("cache-control"), "private, no-store")
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff")
   assert.equal(response.headers.get("set-cookie"), null)
   assert.equal(Buffer.from(await response.arrayBuffer()).toString(), "glTF-syn")
 })

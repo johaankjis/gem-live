@@ -75,7 +75,10 @@ export function parseApprovedAssetUrl(value: string | URL): URL {
   }
   // storage.googleapis.com is multi-tenant: pin to the configured bucket.
   const bucket = storageBucket()
-  if (host === "storage.googleapis.com" && bucket && !url.pathname.startsWith(`/${bucket}/`)) {
+  if (
+    (host === "storage.googleapis.com" && (!bucket || !url.pathname.startsWith(`/${bucket}/`))) ||
+    (host === "firebasestorage.googleapis.com" && (!bucket || !url.pathname.startsWith(`/v0/b/${bucket}/o/`)))
+  ) {
     throw new AssetPolicyError(400, "This asset host is not allowed.")
   }
   url.hash = ""
@@ -96,7 +99,7 @@ export function sanitizeRangeHeader(value: string | null): string | undefined {
   if (start !== undefined && !Number.isSafeInteger(start)) return undefined
   if (end !== undefined && !Number.isSafeInteger(end)) return undefined
   if (start !== undefined && end !== undefined && end < start) return undefined
-  if (end !== undefined && end - (start ?? 0) + 1 > ASSET_MAX_BYTES) return undefined
+  if (end !== undefined && (start === undefined ? end === 0 || end > ASSET_MAX_BYTES : end - start + 1 > ASSET_MAX_BYTES)) return undefined
   return trimmed
 }
 
@@ -112,23 +115,27 @@ function assert206Range(header: string | null, maxBytes: number) {
   const start = Number(match[1])
   const end = Number(match[2])
   const total = match[3] === "*" ? undefined : Number(match[3])
-  if (end < start || end - start + 1 > maxBytes || (total !== undefined && total > maxBytes)) {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || end < start ||
+      end - start + 1 > maxBytes || (total !== undefined && (end >= total || total > maxBytes))) {
     throw new AssetPolicyError(502, "Asset exceeds the size limit.")
   }
 }
 
-const BLOCKED_CONTENT_TYPES = new Set([
-  "text/html",
-  "application/xhtml+xml",
-  "text/javascript",
-  "application/javascript",
-  "image/svg+xml",
+const ASSET_CONTENT_TYPES = new Set([
+  "application/octet-stream",
+  "model/gltf-binary",
+  "model/gltf+json",
+  "image/avif",
+  "image/gif",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
 ])
 
 export function assertAllowedContentType(header: string | null) {
   if (!header) return
   const mediaType = header.split(";")[0].trim().toLowerCase()
-  if (BLOCKED_CONTENT_TYPES.has(mediaType)) {
+  if (!ASSET_CONTENT_TYPES.has(mediaType)) {
     throw new AssetPolicyError(502, "Unexpected asset content type.")
   }
 }
@@ -153,6 +160,7 @@ export async function fetchApprovedAsset(
   const fetchImpl = options.fetchImpl ?? fetch
   const range = sanitizeRangeHeader(options.range ?? null)
   let url = parseApprovedAssetUrl(value)
+  const signal = AbortSignal.timeout(timeoutMs)
 
   for (let hop = 0; ; hop += 1) {
     let response: Response
@@ -162,7 +170,7 @@ export async function fetchApprovedAsset(
         headers: range ? { Range: range } : undefined,
         redirect: "manual",
         cache: "no-store",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal,
       })
     } catch {
       throw new AssetPolicyError(502, "Failed to fetch asset from upstream.")
@@ -170,6 +178,7 @@ export async function fetchApprovedAsset(
 
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location")
+      void response.body?.cancel().catch(() => {})
       if (!location || hop >= ASSET_MAX_REDIRECTS) {
         throw new AssetPolicyError(502, "Failed to fetch asset from upstream.")
       }
@@ -183,16 +192,21 @@ export async function fetchApprovedAsset(
       continue
     }
 
-    if (!response.ok && response.status !== 206) {
-      throw new AssetPolicyError(502, "Failed to fetch asset from upstream.")
+    try {
+      if (response.status !== 200 && response.status !== 206) {
+        throw new AssetPolicyError(502, "Failed to fetch asset from upstream.")
+      }
+      if (response.status === 206) {
+        assert206Range(response.headers.get("content-range"), maxBytes)
+      }
+      const length = response.headers.get("content-length")
+      assertContentLengthWithin(length === null ? null : Number(length), maxBytes)
+      assertAllowedContentType(response.headers.get("content-type"))
+      return response
+    } catch (error) {
+      void response.body?.cancel().catch(() => {})
+      throw error
     }
-    if (response.status === 206) {
-      assert206Range(response.headers.get("content-range"), maxBytes)
-    }
-    const length = response.headers.get("content-length")
-    assertContentLengthWithin(length === null ? null : Number(length), maxBytes)
-    assertAllowedContentType(response.headers.get("content-type"))
-    return response
   }
 }
 
@@ -221,7 +235,6 @@ export async function downloadApprovedBuffer(
 ): Promise<Buffer> {
   const maxBytes = options.maxBytes ?? ASSET_MAX_BYTES
   const response = await fetchApprovedAsset(value, options)
-  assertContentLengthWithin(Number(response.headers.get("content-length")), maxBytes)
   const reader = response.body?.getReader()
   if (!reader) return Buffer.from(await response.arrayBuffer())
   const chunks: Buffer[] = []

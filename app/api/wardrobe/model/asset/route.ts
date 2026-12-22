@@ -19,12 +19,15 @@ export async function GET(request: Request) {
     const contentType = upstream.headers.get("content-type")
     const contentLength = upstream.headers.get("content-length")
     const contentRange = upstream.headers.get("content-range")
-    if (contentType) headers.set("Content-Type", contentType)
-    if (contentLength) headers.set("Content-Length", contentLength)
+    headers.set("Content-Type", contentType ?? "application/octet-stream")
+    const encoding = upstream.headers.get("content-encoding")
+    if (contentLength && (!encoding || encoding === "identity")) headers.set("Content-Length", contentLength)
     if (contentRange) headers.set("Content-Range", contentRange)
     if (upstream.status === 206) headers.set("Accept-Ranges", "bytes")
     // Never propagate upstream caching or cookies for provider assets.
-    headers.set("Cache-Control", "private, max-age=300")
+    headers.set("Cache-Control", "private, no-store")
+    headers.set("Content-Security-Policy", "default-src 'none'; sandbox")
+    headers.set("X-Content-Type-Options", "nosniff")
 
     return new Response(limitStreamBytes(upstream.body, ASSET_MAX_BYTES), {
       status: upstream.status,
