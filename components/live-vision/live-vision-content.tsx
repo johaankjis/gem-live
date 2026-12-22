@@ -446,6 +446,10 @@ export function LiveVisionContent() {
         video: { facingMode: "environment" },
         audio: false,
       })
+      if (closedRef.current) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
       streamRef.current = stream
       setCameraStream(stream)
 
@@ -453,6 +457,11 @@ export function LiveVisionContent() {
         model: liveModelName,
         systemInstruction: getLiveSystemInstruction(mode),
       })
+      if (closedRef.current) {
+        await session.close().catch(() => undefined)
+        stopMediaTracks()
+        return
+      }
       liveSessionRef.current = session
       liveSessionIdRef.current = `live-session-${Date.now()}`
       sessionCaptureIdsRef.current = []
@@ -469,9 +478,19 @@ export function LiveVisionContent() {
         getLiveOpeningPrompt(mode),
         true
       )
+      if (closedRef.current) {
+        await stopLive()
+        return
+      }
 
       if (!isMuted) {
-        audioControllerRef.current = await startAudioConversation(asAudioConversationSession(session))
+        const controller = await startAudioConversation(asAudioConversationSession(session))
+        if (closedRef.current) {
+          await controller.stop().catch(() => undefined)
+          await stopLive()
+          return
+        }
+        audioControllerRef.current = controller
       }
 
       if (autoDetect) {
@@ -519,9 +538,12 @@ export function LiveVisionContent() {
         }
       })()
 
+      if (closedRef.current) return
       await sendCurrentFrame()
     } catch (error) {
+      const wasClosed = closedRef.current
       await stopLive()
+      if (wasClosed) return
       const message = getLiveStartupErrorMessage(error)
       setLiveError(message)
       toast({

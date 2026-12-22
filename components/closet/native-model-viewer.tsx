@@ -1,7 +1,7 @@
 "use client"
 
 import React from "react"
-import { Move3d } from "lucide-react"
+import { AlertCircle, Loader2, Move3d } from "lucide-react"
 
 type Point = {
   x: number
@@ -326,15 +326,30 @@ export function NativeModelViewer({
   faceOverlayUrl?: string
   faceOverlayAlt?: string
 }) {
-  React.useEffect(() => {
-    void import("@google/model-viewer")
-  }, [])
-
   const modelViewerRef = React.useRef<RuntimeModelViewerElement | null>(null)
   const [faceRenderSrc, setFaceRenderSrc] = React.useState<string | undefined>(undefined)
+  const [moduleError, setModuleError] = React.useState<string | null>(null)
+  const [viewerState, setViewerState] = React.useState<{
+    key: string
+    status: "loading" | "ready" | "error"
+    error?: string
+  } | null>(null)
   const modelSrc = proxiedAssetUrl(src) ?? ""
   const posterSrc = proxiedAssetUrl(poster)
   const faceSrc = proxiedAssetUrl(faceOverlayUrl)
+  const viewerKey = `${modelSrc}::${faceRenderSrc ?? "no-face"}`
+
+  React.useEffect(() => {
+    let active = true
+    void import("@google/model-viewer").catch(() => {
+      if (active) {
+        setModuleError("3D viewer could not be initialized in this browser.")
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [])
 
   React.useEffect(() => {
     let active = true
@@ -364,6 +379,42 @@ export function NativeModelViewer({
       active = false
     }
   }, [faceSrc])
+
+  React.useEffect(() => {
+    const modelViewer = modelViewerRef.current
+    if (!modelViewer || !modelSrc || moduleError) {
+      return
+    }
+
+    let active = true
+
+    const handleLoad = () => {
+      if (!active) return
+      setViewerState({ key: viewerKey, status: "ready" })
+    }
+
+    const handleError = () => {
+      if (!active) return
+      setViewerState({
+        key: viewerKey,
+        status: "error",
+        error: "Unable to load 3D model.",
+      })
+    }
+
+    if (modelViewer.loaded) {
+      queueMicrotask(handleLoad)
+    }
+
+    modelViewer.addEventListener("load", handleLoad)
+    modelViewer.addEventListener("error", handleError)
+
+    return () => {
+      active = false
+      modelViewer.removeEventListener("load", handleLoad)
+      modelViewer.removeEventListener("error", handleError)
+    }
+  }, [viewerKey, modelSrc, moduleError])
 
   React.useEffect(() => {
     const modelViewer = modelViewerRef.current
@@ -402,38 +453,82 @@ export function NativeModelViewer({
     }
   }, [faceRenderSrc, modelSrc])
 
-  return (
-    <div className={`relative ${className ?? ""}`}>
-      {React.createElement("model-viewer", {
-        key: `${modelSrc}::${faceRenderSrc ?? "no-face"}`,
-        ref: modelViewerRef,
-        src: modelSrc,
-        alt,
-        poster: posterSrc,
-        className: "h-full w-full bg-transparent",
-        style: {
-          width: "100%",
-          height: "100%",
-          backgroundColor: "transparent",
-          ["--poster-color" as string]: "transparent",
-        } as React.CSSProperties,
-        loading: "eager",
-        reveal: "auto",
-        exposure: "1.05",
-        "shadow-intensity": "1",
-        "camera-controls": true,
-        "auto-rotate": true,
-        "interaction-prompt": "none",
-        "touch-action": "pan-y",
-      } as Record<string, unknown>)}
+  const currentViewerState = viewerState?.key === viewerKey ? viewerState : null
+  const effectiveStatus: "loading" | "ready" | "error" =
+    !modelSrc || moduleError ? "error" : currentViewerState?.status ?? "loading"
+  const effectiveError = !modelSrc
+    ? "This 3D model URL cannot be loaded."
+    : moduleError ?? currentViewerState?.error ?? "Unable to load 3D model."
 
-      <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between rounded-full border border-white/20 bg-black/45 px-3 py-2 text-[11px] font-medium tracking-[0.2em] text-white/80 uppercase backdrop-blur">
-        <span className="flex items-center gap-2">
-          <Move3d className="size-3.5" />
-          3D Render
-        </span>
-        <span>Drag to rotate</span>
-      </div>
+  return (
+    <div className={`relative ${className ?? ""}`} data-viewer-state={effectiveStatus}>
+      {modelSrc && !moduleError && effectiveStatus !== "error"
+        ? React.createElement("model-viewer", {
+            key: viewerKey,
+            ref: modelViewerRef,
+            src: modelSrc,
+            alt,
+            poster: posterSrc,
+            className: "h-full w-full bg-transparent",
+            style: {
+              width: "100%",
+              height: "100%",
+              backgroundColor: "transparent",
+              ["--poster-color" as string]: "transparent",
+            } as React.CSSProperties,
+            loading: "eager",
+            reveal: "auto",
+            exposure: "1.05",
+            "shadow-intensity": "1",
+            "camera-controls": true,
+            "auto-rotate": true,
+            "interaction-prompt": "none",
+            "touch-action": "pan-y",
+          } as Record<string, unknown>)
+        : null}
+
+      {effectiveStatus === "error" ? (
+        <div
+          role="alert"
+          className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-secondary/60 p-6 text-center"
+        >
+          {posterSrc ? (
+            <img
+              src={posterSrc}
+              alt={alt}
+              className="absolute inset-0 h-full w-full object-cover opacity-25"
+            />
+          ) : null}
+          <div className="relative z-10 flex max-w-xs flex-col items-center gap-2 rounded-2xl border bg-background/90 px-4 py-3 shadow-sm backdrop-blur">
+            <AlertCircle className="size-5 text-destructive" />
+            <p className="text-sm font-medium text-foreground">3D preview unavailable</p>
+            <p className="text-xs text-muted-foreground">{effectiveError}</p>
+          </div>
+        </div>
+      ) : null}
+
+      {effectiveStatus === "loading" ? (
+        <div
+          aria-live="polite"
+          className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between rounded-full border border-white/20 bg-black/55 px-3 py-2 text-[11px] font-medium tracking-[0.2em] text-white/90 uppercase backdrop-blur"
+        >
+          <span className="flex items-center gap-2">
+            <Loader2 className="size-3.5 animate-spin" />
+            Loading 3D model
+          </span>
+          <span>Please wait</span>
+        </div>
+      ) : null}
+
+      {effectiveStatus === "ready" ? (
+        <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between rounded-full border border-white/20 bg-black/45 px-3 py-2 text-[11px] font-medium tracking-[0.2em] text-white/80 uppercase backdrop-blur">
+          <span className="flex items-center gap-2">
+            <Move3d className="size-3.5" />
+            3D Render
+          </span>
+          <span>Drag to rotate</span>
+        </div>
+      ) : null}
     </div>
   )
 }
