@@ -414,15 +414,19 @@ function ClosetIdentityProvider({
     void (async () => {
       try {
         const ref = userStateDoc(uid)
-        const snapshot = await getDocFromServer(ref)
+        const readCloud = async () => {
+          const data = (await getDocFromServer(ref)).data() as PersistedState | undefined
+          return data ? { state: normalizeState(data), updatedAt: data.updatedAt } : null
+        }
+        const cloud = await readCloud()
         if (!isCurrentRead()) return
 
-        const read: ClosetRead = { identity, outcome: snapshot.exists() ? "exists" : "missing" }
-        const data = snapshot.data() as PersistedState | undefined
+        const read: ClosetRead = { identity, outcome: cloud ? "exists" : "missing" }
         const database = firestoreDb
         const result = await reconcileClosetImport({
           uid,
-          cloud: data ? { state: normalizeState(data), updatedAt: data.updatedAt } : null,
+          cloud,
+          readCloud,
           isCurrent: isCurrentRead,
           storage: window.localStorage,
           withImportLock: withClosetImportLock,
@@ -832,9 +836,8 @@ function ClosetIdentityProvider({
       {importPending ? (
         <Alert className="rounded-none">
           <AlertDescription>
-            A local wardrobe import is pending on this browser. Sign in to the account that started the import
-            to check its status. You can sign out to use or export the local wardrobe, or clear it in Settings
-            to start over.
+            This browser holds a local wardrobe whose import into an account is not finished, so it was not
+            added here. Sign out to use or export it, or to clear it in Settings.
           </AlertDescription>
         </Alert>
       ) : null}

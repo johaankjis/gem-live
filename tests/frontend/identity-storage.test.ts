@@ -239,6 +239,7 @@ function closetFixture() {
     return reconcileClosetImport({
       uid,
       cloud: cloud.get(uid) ?? null,
+      readCloud: async () => cloud.get(uid) ?? null,
       storage,
       withImportLock,
       withStorageLock: withLock,
@@ -329,7 +330,7 @@ test("an unrelated closet found by the transaction is loaded and the local wardr
   assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
 })
 
-test("acknowledging the import keeps a newer local value", async () => {
+test("acknowledging the import keeps a newer local value and its claim", async () => {
   const { storage, local, load } = closetFixture()
   const result = await load("account-a", {
     writeImport: async (state, receipt) => {
@@ -338,8 +339,46 @@ test("acknowledging the import keeps a newer local value", async () => {
     },
   })
   assert.equal(result.cloud?.state, local)
+  assert.equal(result.pending, true)
   assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), "newer wardrobe")
-  assert.equal(storage.getItem(CLOSET_IMPORT_STORAGE_KEY), null)
+  // The newer value still holds the imported items, so no other account may take it.
+  assert.deepEqual(await load("account-b"), { cloud: null, pending: true })
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), "newer wardrobe")
+})
+
+test("a second tab with an outdated missing read loads the closet the first tab imported", async () => {
+  const { local, writes, load } = closetFixture()
+  const [first, second] = await Promise.all([load("account-a"), load("account-a", { cloud: null })])
+  assert.equal(first.cloud?.state, local)
+  assert.equal(second.cloud?.state, local, "queued behind the import")
+  const late = await load("account-a", { cloud: null })
+  assert.equal(late.cloud?.state, local, "continued after the import had finished")
+  assert.deepEqual(writes, ["account-a"])
+})
+
+test("an edit after an unconfirmed attempt is imported by the same account only", async () => {
+  const { storage, cloud, writes, load } = closetFixture()
+  await assert.rejects(load("account-a", {
+    writeImport: async () => { throw new Error("interrupted") },
+  }), /interrupted/)
+  storage.setItem(CLOSET_STATE_STORAGE_KEY, "edited wardrobe")
+  assert.deepEqual(await load("account-b"), { cloud: null, pending: true })
+  assert.equal((await load("account-a")).cloud?.state, "edited wardrobe")
+  assert.equal(cloud.get("account-a")?.state, "edited wardrobe")
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), null)
+  assert.deepEqual(writes, ["account-a"])
+})
+
+test("an unreadable claim blocks importing but not loading an existing closet", async () => {
+  const { storage, cloud, local, writes, load } = closetFixture()
+  storage.setItem(CLOSET_IMPORT_STORAGE_KEY, "not a claim")
+  cloud.set("account-a", { state: "existing account wardrobe" })
+  const result = await load("account-a")
+  assert.equal(result.cloud?.state, "existing account wardrobe")
+  assert.equal(result.pending, true)
+  assert.deepEqual(await load("account-b"), { cloud: null, pending: true })
+  assert.equal(storage.getItem(CLOSET_STATE_STORAGE_KEY), local)
+  assert.deepEqual(writes, [])
 })
 
 test("the same account recovers a committed import after losing the acknowledgement", async () => {

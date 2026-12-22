@@ -47,18 +47,23 @@ export function closetUpdatedAt(receipt?: string): string {
   return receipt ? `${timestamp}|${receipt}` : timestamp
 }
 
-function readClaim(storage: StorageLike): ClosetImportClaim | null {
+/** An unreadable claim has no known owner, so nobody may import past it. */
+function readClaim(storage: StorageLike): ClosetImportClaim | "unreadable" | null {
   const raw = storage.getItem(CLOSET_IMPORT_STORAGE_KEY)
   if (raw === null) return null
-  const claim = JSON.parse(raw) as ClosetImportClaim | null
-  if (
-    typeof claim?.uid !== "string" ||
-    typeof claim.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(claim.fingerprint) ||
-    typeof claim.receipt !== "string" || !receiptPattern.test(claim.receipt)
-  ) {
-    throw new Error("Could not read the local wardrobe import claim")
+  try {
+    const claim = JSON.parse(raw) as ClosetImportClaim | null
+    if (
+      typeof claim?.uid === "string" &&
+      typeof claim.fingerprint === "string" && /^[a-f0-9]{64}$/.test(claim.fingerprint) &&
+      typeof claim.receipt === "string" && receiptPattern.test(claim.receipt)
+    ) {
+      return claim
+    }
+  } catch {
+    // Reported as unreadable below.
   }
-  return claim
+  return "unreadable"
 }
 
 async function fingerprintCloset(raw: string): Promise<string> {
@@ -67,10 +72,13 @@ async function fingerprintCloset(raw: string): Promise<string> {
 }
 
 export async function reconcileClosetImport<T>({
-  uid, cloud, isCurrent, storage, withImportLock, withStorageLock, parseLocal, writeImport, isDefiniteFailure,
+  uid, cloud: initialCloud, readCloud, isCurrent, storage, withImportLock, withStorageLock, parseLocal, writeImport,
+  isDefiniteFailure,
 }: {
   uid: string
   cloud: CloudCloset<T> | null
+  /** Reads the closet from the server again. */
+  readCloud: () => Promise<CloudCloset<T> | null>
   isCurrent: () => boolean
   storage: StorageLike
   withImportLock: RunWithLock
@@ -79,33 +87,44 @@ export async function reconcileClosetImport<T>({
   writeImport: (local: T, receipt: string) => Promise<CloudCloset<T>>
   isDefiniteFailure: (error: unknown) => boolean
 }): Promise<{ cloud: CloudCloset<T> | null; pending: boolean }> {
-  const current = { cloud, pending: false }
-  if (!isCurrent()) return current
+  if (!isCurrent()) return { cloud: initialCloud, pending: false }
   const existingClaim = readClaim(storage)
-  if (!existingClaim && (cloud || storage.getItem(CLOSET_STATE_STORAGE_KEY) === null)) return current
-  if (existingClaim && existingClaim.uid !== uid) return { cloud, pending: true }
+  if (existingClaim && (existingClaim === "unreadable" || existingClaim.uid !== uid)) {
+    return { cloud: initialCloud, pending: true }
+  }
+  if (!existingClaim && initialCloud) return { cloud: initialCloud, pending: false }
+  if (!existingClaim && storage.getItem(CLOSET_STATE_STORAGE_KEY) === null) {
+    // Another tab may have imported and cleared the wardrobe since the closet was
+    // read as missing. It clears only after its commit, so a read made now sees it.
+    return { cloud: await readCloud(), pending: false }
+  }
 
   return withImportLock(async () => {
+    if (!isCurrent()) return { cloud: initialCloud, pending: false }
+    // The tab that held the lock may have created the closet in the meantime.
+    const cloud = initialCloud ?? await readCloud()
+    const current = { cloud, pending: false }
     if (!isCurrent()) return current
     const claim = readClaim(storage)
-    if (claim && claim.uid !== uid) return { cloud, pending: true }
+    if (claim && (claim === "unreadable" || claim.uid !== uid)) return { cloud, pending: true }
 
+    // Returns false when the wardrobe changed after it was imported. The claim then
+    // stays, because the wardrobe still holds items that this account already has.
     const clearAcknowledgedImport = (acknowledged: ClosetImportClaim) => withStorageLock(async () => {
-      if (!isCurrent()) return
+      if (!isCurrent()) return true
       const raw = storage.getItem(CLOSET_STATE_STORAGE_KEY)
       const matches = raw !== null && await fingerprintCloset(raw) === acknowledged.fingerprint
-      if (!isCurrent()) return
-      if (matches && storage.getItem(CLOSET_STATE_STORAGE_KEY) === raw) {
-        storage.removeItem(CLOSET_STATE_STORAGE_KEY)
-      }
+      if (!isCurrent()) return true
+      if (raw !== null && (!matches || storage.getItem(CLOSET_STATE_STORAGE_KEY) !== raw)) return false
+      storage.removeItem(CLOSET_STATE_STORAGE_KEY)
       storage.removeItem(CLOSET_IMPORT_STORAGE_KEY)
+      return true
     })
 
     if (cloud) {
       if (!claim) return current
       if (closetImportReceipt(cloud.updatedAt) !== claim.receipt) return { cloud, pending: true }
-      await clearAcknowledgedImport(claim)
-      return current
+      return { cloud, pending: !await clearAcknowledgedImport(claim) }
     }
 
     const prepared = await withStorageLock(async () => {
@@ -115,8 +134,10 @@ export async function reconcileClosetImport<T>({
 
       const fingerprint = await fingerprintCloset(raw)
       if (!isCurrent() || storage.getItem(CLOSET_STATE_STORAGE_KEY) !== raw) return null
-      if (claim) return claim.fingerprint === fingerprint ? { claim, local } : null
+      if (claim?.fingerprint === fingerprint) return { claim, local }
 
+      // Also replaces this account's own claim when the wardrobe was edited after an
+      // unconfirmed attempt. The transaction still refuses to write over that attempt.
       const nextClaim = { uid, fingerprint, receipt: crypto.randomUUID().replaceAll("-", "") }
       // A failed storage write must prevent the cloud transaction from starting.
       storage.setItem(CLOSET_IMPORT_STORAGE_KEY, JSON.stringify(nextClaim))
@@ -136,13 +157,11 @@ export async function reconcileClosetImport<T>({
 
     if (!isCurrent()) return current
     if (closetImportReceipt(result.updatedAt) === prepared.claim.receipt) {
-      await clearAcknowledgedImport(prepared.claim)
-    } else if (!claim) {
-      // This transaction observed a different closet before attempting its write.
-      storage.removeItem(CLOSET_IMPORT_STORAGE_KEY)
-    } else {
-      return { cloud: result, pending: true }
+      return { cloud: result, pending: !await clearAcknowledgedImport(prepared.claim) }
     }
+    if (claim) return { cloud: result, pending: true }
+    // This transaction observed a different closet before attempting its write.
+    storage.removeItem(CLOSET_IMPORT_STORAGE_KEY)
     return { cloud: result, pending: false }
   })
 }
