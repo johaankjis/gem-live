@@ -57,7 +57,9 @@ export function ItemDetailDrawer({
   const { updateItem } = useClosetCopilot()
   const [isRefreshingModel, setIsRefreshingModel] = useState(false)
   const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
+  const [refreshFailure, setRefreshFailure] = useState<{ taskKey: string | null; message: string } | null>(null)
   const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
+  const refreshError = refreshFailure?.taskKey === taskKey ? refreshFailure.message : item?.model3d?.error
   const model = item?.model3d
   const canRenderInteractiveModel = !taskKey || refreshedTaskKey === taskKey
 
@@ -66,6 +68,7 @@ export function ItemDetailDrawer({
 
     try {
       setIsRefreshingModel(true)
+      setRefreshFailure(null)
       const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
         cache: "no-store",
         headers: await authHeaders(),
@@ -92,6 +95,7 @@ export function ItemDetailDrawer({
           modelUrl: payload.modelUrl,
           thumbnailUrl: payload.thumbnailUrl,
           previewUrl: payload.previewUrl,
+          error: payload.error,
           completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
         },
       })
@@ -99,13 +103,9 @@ export function ItemDetailDrawer({
         setRefreshedTaskKey(`${item.id}:${item.model3d.taskId}`)
       }
     } catch (error) {
-      updateItem(item.id, {
-        model3d: {
-          provider: item.model3d.provider,
-          status: "failed",
-          taskId: item.model3d.taskId,
-          error: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
-        },
+      setRefreshFailure({
+        taskKey,
+        message: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
       })
     } finally {
       setIsRefreshingModel(false)
@@ -162,8 +162,8 @@ export function ItemDetailDrawer({
                 {modelStatusLabel(item.model3d?.status)}
               </Badge>
             </div>
-            {item.model3d?.error ? (
-              <p className="text-sm text-muted-foreground">{item.model3d.error}</p>
+            {refreshError ? (
+              <p role="status" className="text-sm text-muted-foreground">{refreshError}</p>
             ) : null}
             <div className="flex flex-wrap gap-2">
               {item.model3d?.taskId ? (

@@ -45,14 +45,17 @@ export function ClosetStagePanel({
   const { updateItem } = useClosetCopilot()
   const [isRefreshingModel, setIsRefreshingModel] = useState(false)
   const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
+  const [refreshFailure, setRefreshFailure] = useState<{ taskKey: string | null; message: string } | null>(null)
 
   const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
+  const refreshError = refreshFailure?.taskKey === taskKey ? refreshFailure.message : item?.model3d?.error
 
   const refreshModelStatus = async () => {
     if (!item?.model3d?.taskId) return
 
     try {
       setIsRefreshingModel(true)
+      setRefreshFailure(null)
       const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
         cache: "no-store",
         headers: await authHeaders(),
@@ -79,6 +82,7 @@ export function ClosetStagePanel({
           modelUrl: payload.modelUrl,
           thumbnailUrl: payload.thumbnailUrl,
           previewUrl: payload.previewUrl,
+          error: payload.error,
           completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
         },
       })
@@ -86,13 +90,9 @@ export function ClosetStagePanel({
         setRefreshedTaskKey(`${item.id}:${item.model3d.taskId}`)
       }
     } catch (error) {
-      updateItem(item.id, {
-        model3d: {
-          provider: item.model3d.provider,
-          status: "failed",
-          taskId: item.model3d.taskId,
-          error: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
-        },
+      setRefreshFailure({
+        taskKey,
+        message: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
       })
     } finally {
       setIsRefreshingModel(false)
@@ -207,6 +207,7 @@ export function ClosetStagePanel({
               </div>
             </div>
 
+            {refreshError ? <p role="status" className="text-sm text-muted-foreground">{refreshError}</p> : null}
             <div className="flex flex-wrap gap-2">
               {item.model3d?.taskId ? (
                 <Button type="button" size="sm" variant="outline" onClick={refreshModelStatus} disabled={isRefreshingModel}>

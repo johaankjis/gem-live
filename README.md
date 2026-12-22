@@ -37,11 +37,12 @@ Copy [`.env.example`](.env.example) to `.env.local` and fill in only what you us
 | `NEXT_PUBLIC_FIREBASE_API_KEY`, `..._AUTH_DOMAIN`, `..._PROJECT_ID`, `..._STORAGE_BUCKET`, `..._MESSAGING_SENDER_ID`, `..._APP_ID` | Browser | Firebase web app. With any of these missing, the app uses browser storage. The server also reads the storage bucket to validate Tripo source URLs. |
 | `NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID` | Browser | Optional. |
 | `TRIPO_API_KEY`, `GARMENT_3D_PROVIDER`, `TRIPO_API_BASE_URL` | Server | Garment reconstruction. Only the `tripo` provider exists. |
-| `FAL_API_KEY` or `FAL_KEY`, `HUMAN_3D_PROVIDER`, `FAL_QUEUE_BASE_URL`, `FAL_HUMAN_MODEL_ID` | Server | Body reconstruction. Only the `fal` provider exists. |
+| `FAL_API_KEY` or `FAL_KEY`, `HUMAN_3D_PROVIDER`, `FAL_QUEUE_BASE_URL`, `FAL_HUMAN_MODEL_ID` | Server | Body reconstruction through Fal. |
+| `APPROVED_ASSET_HOSTS`, `FIREBASE_STORAGE_BUCKET` | Server | Optional exact additional HTTPS hosts and a fallback bucket for the asset proxy. |
 
 - Next.js writes `NEXT_PUBLIC_*` values into the build, including the server's copy of the storage bucket. Rebuild after changing them.
-- An empty value is not the same as a missing one. Delete an optional URL, model or provider line instead of blanking it. To use `FAL_KEY`, delete the `FAL_API_KEY` line.
-- The server sends provider API keys to whatever the `*_BASE_URL` settings name. Treat those settings as trusted operator input.
+- An empty value is not the same as a missing one. Delete an optional URL, model or provider line instead of blanking it. A missing or blank `FAL_API_KEY` falls back to `FAL_KEY`.
+- Provider base URLs are trusted server configuration. Use only the intended HTTPS origins. See [provider verification](docs/provider-verification.md) for deadlines, defaults and unverified upstream changes.
 
 ### Firebase web app
 
@@ -131,17 +132,12 @@ Use non-sensitive photos until access, provider retention and consent have been 
 
 Keep Gemini, Tripo and Fal keys server-side. Firebase web settings are public identifiers, and security rules govern access.
 
-## Known gaps (pending integrated verification)
+## Known limitations
 
-These describe the current tree. Frontend, provider-adapter and asset-proxy work was still in progress when this was written, so recheck each item after integration.
-
-- **The UI sends no ID token.** Signed-in users get local recommendations, and style check, Live tokens, 3D creation, polling and face baking return 401.
-- **Saved garment model links can be overwritten.** Opening the closet polls the selected item's Tripo task automatically. On any error the UI saves the item as failed without its model, thumbnail and preview URLs. That happens today for every saved task (401). Owned tasks can recover on a later successful poll, but old tasks return 404 and cannot. Do not open a closet with saved 3D models that you need to keep.
-- **The scan page uploads to the old flat path**, which the new rules deny and the server rejects.
-- **Item photos are not resized** and are posted with recommendation requests, so a closet with large or several photos can exceed the request limits. The dashboard then shows local recommendations.
-- **The scan page does not call `/api/scan`**, so photo classification has no UI.
-- **The asset proxy is not hardened.** It needs no sign-in and will fetch most `http(s)` URLs, including some internal addresses. The face-bake download follows redirects without a size limit. Do not expose this app publicly.
-- **Provider timeouts, retries and error handling** are being revised.
+- The public asset proxy and face-bake downloader restrict outbound HTTPS destinations, check redirects, and bound response time and size. The proxy serves only approved file types and keeps responses out of caches. Prefer exact, operator-verified hosts in `APPROVED_ASSET_HOSTS`. Hosted origin policy and provider asset URLs still require live verification.
+- Tripo V2 retirement is reported in the provider SDK documentation. Gemini REST's configured default is deprecated. The adapter deadlines, provider changes and approval-gated live checks are listed in [provider verification](docs/provider-verification.md).
+- Old model task IDs with no server ownership record require regeneration. A failed refresh leaves saved model metadata intact and displays a temporary error.
+- Firebase rule tests use local emulators, and backend quota and task ownership tests use substitutes. Production Firebase IAM, app-provider calls and media sessions require acceptance in their actual environments.
 
 ## Architecture
 
