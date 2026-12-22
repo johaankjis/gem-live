@@ -9,6 +9,7 @@ import {
 } from "@/lib/client/api-auth"
 import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import { createLiveToken } from "@/lib/client/gemini-live"
+import { fetchModelTask, mergeBodyScanTask, mergeGarmentModelTask } from "@/lib/client/model-task"
 import {
   BODY_SCAN_CAPTURE_STORAGE_KEY,
   BODY_SCAN_TASK_STORAGE_KEY,
@@ -25,10 +26,66 @@ import {
   validateImageFileForUpload,
 } from "@/lib/client/media-storage"
 import { buildWardrobeSourceImagePath } from "@/lib/firebase/client"
+import type { ClothingModel3d } from "@/lib/data"
 
 const TINY_JPEG_DATA_URL = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xd9]).toString("base64")}`
 const TINY_PNG_DATA_URL = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64")}`
 const TINY_WEBP_DATA_URL = `data:image/webp;base64,${Buffer.from("RIFFxxxxWEBP").toString("base64")}`
+
+test("garment polling preserves saved assets on a terminal failure and ignores results for replaced tasks", async (t) => {
+  const saved: ClothingModel3d = {
+    provider: "tripo",
+    taskId: "garment-task",
+    status: "ready",
+    modelUrl: "/fixtures/garment.glb",
+    thumbnailUrl: "/fixtures/garment.jpg",
+    previewUrl: "/fixtures/garment-preview.jpg",
+    completedAt: "2026-01-01T00:00:00.000Z",
+  }
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "/api/wardrobe/model?taskId=garment-task")
+    return Response.json({
+      provider: "tripo",
+      taskId: "garment-task",
+      status: "failed",
+      error: "Model generation failed",
+    })
+  })
+
+  const result = await fetchModelTask("tripo", "garment-task")
+  assert.deepEqual(mergeGarmentModelTask(saved, "garment-task", result), {
+    ...saved,
+    error: "Model generation failed",
+  })
+  const newer = { ...saved, taskId: "new-task" }
+  assert.equal(mergeGarmentModelTask(newer, "garment-task", result), newer)
+})
+
+test("body model refresh keeps the saved model and metadata when the task is unavailable", async (t) => {
+  const saved = {
+    provider: "fal",
+    taskId: "body-task",
+    status: "ready",
+    modelUrl: "/fixtures/body.glb",
+    metadata: { yaw: 0 },
+    extraAssetUrls: ["/fixtures/mesh.glb"],
+  } as const
+  const task = { ...saved, extraAssetUrls: [...saved.extraAssetUrls] }
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "/api/body-scan/model?taskId=body-task")
+    return Response.json({ error: "Task not found" }, { status: 404 })
+  })
+
+  await assert.rejects(fetchModelTask("fal", "body-task"), (error) => {
+    assert.ok(isProviderApiError(error) && error.requiresRegeneration)
+    assert.match(error.message, /new generation/i)
+    assert.deepEqual(mergeBodyScanTask(task, "body-task", { status: "failed", error: error.message }), {
+      ...task,
+      error: error.message,
+    })
+    return true
+  })
+})
 
 test("isSameOriginApiUrl accepts same-origin paths/URLs and blocks cross-origin or protocol-relative URLs", () => {
   assert.equal(isSameOriginApiUrl("/api/recommend"), true)

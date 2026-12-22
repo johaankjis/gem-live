@@ -72,4 +72,3 @@ export function buildWardrobeSourceImagePath(uid: string, itemId: string): strin
 
   return `wardrobe-source-images/${cleanUid}/${cleanItemId}.jpg`
 }
-

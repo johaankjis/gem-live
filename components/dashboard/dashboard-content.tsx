@@ -47,7 +47,7 @@ export function DashboardContent() {
   const [refreshTick, setRefreshTick] = useState(0)
   const [apiRecommendations, setApiRecommendations] = useState<OutfitRecommendation[] | null>(null)
   const [isLoadingRecommendations, setIsLoadingRecommendations] = useState(false)
-  const [recommendationNotice, setRecommendationNotice] = useState<string | null>(null)
+  const [apiNotice, setApiNotice] = useState<string | null>(null)
 
   const localRecommendations = useMemo(
     () =>
@@ -62,12 +62,13 @@ export function DashboardContent() {
   const recommendations =
     items.length === 0
       ? []
-      : apiRecommendations && apiRecommendations.length > 0
+      : user && apiRecommendations && apiRecommendations.length > 0
         ? apiRecommendations
         : localRecommendations
+  const recommendationNotice = user ? apiNotice : "Using local recommendation engine while signed out."
 
   useEffect(() => {
-    if (!storageHydrated || items.length === 0) return
+    if (!user || !storageHydrated || items.length === 0) return
 
     let ignore = false
     const controller = new AbortController()
@@ -81,7 +82,12 @@ export function DashboardContent() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            items,
+            items: items.map((item) => ({
+              ...item,
+              image: "",
+              sourceImage: undefined,
+              model3d: undefined,
+            })),
             occasion: selectedOccasion,
             weather,
             variation: refreshTick,
@@ -96,28 +102,31 @@ export function DashboardContent() {
         }>(response)
 
         if (!ignore && response.ok && Array.isArray(payload?.recommendations)) {
-          setApiRecommendations(payload.recommendations)
-          setRecommendationNotice(
-            user
-              ? null
-              : "Using local recommendation engine while signed out."
-          )
+          const itemsById = new Map(items.map((item) => [item.id, item]))
+          setApiRecommendations(payload.recommendations.map((recommendation) => ({
+            ...recommendation,
+            items: recommendation.items.map((entry) => ({
+              ...entry,
+              item: itemsById.get(entry.item.id) ?? entry.item,
+            })),
+          })))
+          setApiNotice(null)
         } else if (!ignore) {
           setApiRecommendations(null)
           if (response.status === 429) {
-            setRecommendationNotice("AI recommendation quota reached. Showing local wardrobe pairings.")
+            setApiNotice("AI recommendation quota reached. Showing local wardrobe pairings.")
           } else if (response.status === 503) {
-            setRecommendationNotice("Cloud AI recommendations are unavailable. Showing local wardrobe pairings.")
+            setApiNotice("Cloud AI recommendations are unavailable. Showing local wardrobe pairings.")
           } else if (response.status === 401) {
-            setRecommendationNotice("Sign in for AI-tuned recommendations. Showing local wardrobe pairings.")
+            setApiNotice("Sign in for AI-tuned recommendations. Showing local wardrobe pairings.")
           } else {
-            setRecommendationNotice("Showing local wardrobe pairings.")
+            setApiNotice("Showing local wardrobe pairings.")
           }
         }
       } catch {
         if (!ignore) {
           setApiRecommendations(null)
-          setRecommendationNotice("Showing local wardrobe pairings.")
+          setApiNotice("Showing local wardrobe pairings.")
         }
       } finally {
         if (!ignore) setIsLoadingRecommendations(false)
@@ -309,7 +318,7 @@ export function DashboardContent() {
               </Card>
             ) : (
               <>
-                {isLoadingRecommendations && items.length > 0 && (
+                {user && isLoadingRecommendations && items.length > 0 && (
                   <p className="text-xs text-muted-foreground">Refreshing recommendations...</p>
                 )}
                 {recommendations.length > 0 ? (

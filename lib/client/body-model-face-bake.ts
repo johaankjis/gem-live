@@ -57,4 +57,3 @@ export async function requestFaceBakedBodyModel(
 
   return response.blob()
 }
-

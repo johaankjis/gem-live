@@ -43,6 +43,7 @@ import {
   firebaseAuth,
   firebaseStorage,
 } from "@/lib/firebase/client"
+import { fetchModelTask, mergeGarmentModelTask } from "@/lib/client/model-task"
 import { cn } from "@/lib/utils"
 import {
   DEFAULT_CLOTHING_CATEGORIES,
@@ -222,54 +223,24 @@ export function ScanContent() {
     openLiveCaptureDraft(liveCaptures[0])
   }, [draft, isPreparing, liveCaptures, searchParams, openLiveCaptureDraft])
 
-  const syncModelTask = async (itemId: string, taskId: string) => {
+  const syncModelTask = async (itemId: string, taskId: string, uid: string) => {
+    const updateModel = (result: Parameters<typeof mergeGarmentModelTask>[2]) => {
+      updateItem(itemId, ({ model3d }) => {
+        const model = mergeGarmentModelTask(model3d, taskId, result)
+        return model === model3d ? null : { model3d: model }
+      })
+    }
+
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await sleep(4000)
-      if (!isMountedRef.current) return
+      if (!isMountedRef.current || firebaseAuth?.currentUser?.uid !== uid) return
 
       try {
-        const response = await authenticatedFetch(
-          `/api/wardrobe/model?taskId=${encodeURIComponent(taskId)}`,
-          {
-            cache: "no-store",
-          }
-        )
+        const result = await fetchModelTask("tripo", taskId)
+        if (!isMountedRef.current || firebaseAuth?.currentUser?.uid !== uid) return
+        updateModel(result)
 
-        if (!response.ok) {
-          const apiError = await parseProviderApiError(
-            response,
-            "Failed to refresh 3D model status.",
-            {
-              feature: "3D garment generation",
-              resource: "task",
-            }
-          )
-          updateItem(itemId, {
-            model3d: {
-              provider: "tripo",
-              status: apiError.requiresSignIn ? "blocked" : "failed",
-              taskId,
-              error: apiError.message,
-            },
-          })
-          return
-        }
-
-        const payload = (await readJsonSafe<ModelTaskPayload>(response)) ?? {}
-        const status = normalizeModelStatus(payload.status)
-        updateItem(itemId, {
-          model3d: {
-            provider: payload.provider ?? "tripo",
-            status,
-            taskId,
-            modelUrl: payload.modelUrl,
-            thumbnailUrl: payload.thumbnailUrl,
-            previewUrl: payload.previewUrl,
-            completedAt: status === "ready" ? new Date().toISOString() : undefined,
-          },
-        })
-
-        if (status === "ready") {
+        if (result.status === "ready") {
           toast({
             title: "3D model ready",
             description: "Your garment model is now attached to the wardrobe item.",
@@ -277,17 +248,12 @@ export function ScanContent() {
           return
         }
 
-        if (status === "failed") {
-          return
-        }
+        if (result.status === "failed") return
       } catch (error) {
-        updateItem(itemId, {
-          model3d: {
-            provider: "tripo",
-            status: "failed",
-            taskId,
-            error: error instanceof Error ? error.message : "Failed to refresh 3D model status.",
-          },
+        if (!isMountedRef.current || firebaseAuth?.currentUser?.uid !== uid) return
+        updateModel({
+          status: isProviderApiError(error) && error.requiresSignIn ? "blocked" : "failed",
+          error: error instanceof Error ? error.message : "Failed to refresh 3D model status.",
         })
         return
       }
@@ -295,13 +261,14 @@ export function ScanContent() {
   }
 
   const request3dModel = async (item: ClothingItem, imageDataUrl: string) => {
+    const signedInUid = firebaseAuth?.currentUser?.uid
     try {
-      const signedInUid = firebaseAuth?.currentUser?.uid ?? user?.uid
-      if (!signedInUid) {
+      if (!signedInUid || signedInUid !== user?.uid) {
         throw new Error("Sign in before uploading source images for 3D generation.")
       }
 
       const remoteUrl = await uploadSourceImage(signedInUid, item.id, imageDataUrl)
+      if (firebaseAuth?.currentUser?.uid !== signedInUid) return
       updateItem(item.id, {
         sourceImage: {
           kind: "remote-url",
@@ -334,6 +301,7 @@ export function ScanContent() {
       }
 
       const payload = (await readJsonSafe<ModelTaskPayload>(response)) ?? {}
+      if (firebaseAuth?.currentUser?.uid !== signedInUid) return
       if (!payload.taskId) {
         throw new Error(payload.error ?? "Could not start the 3D model job.")
       }
@@ -351,8 +319,9 @@ export function ScanContent() {
         },
       })
 
-      await syncModelTask(item.id, payload.taskId)
+      await syncModelTask(item.id, payload.taskId, signedInUid)
     } catch (error) {
+      if (signedInUid && firebaseAuth?.currentUser?.uid !== signedInUid) return
       const message = error instanceof Error ? error.message : "Failed to create a 3D model."
       const blocked =
         (isProviderApiError(error) && error.requiresSignIn) ||

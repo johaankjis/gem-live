@@ -1,8 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { Loader2, RefreshCw, Trash2 } from "lucide-react"
-import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
@@ -13,26 +11,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { firebaseAuth } from "@/lib/firebase/client"
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 import { NativeModelViewer } from "./native-model-viewer"
 
-// Attach the signed-in user's Firebase ID token (when available) so the
-// task-polling route can verify ownership. Never put tokens in the URL.
-async function authHeaders(): Promise<Record<string, string>> {
-  const token = await firebaseAuth?.currentUser?.getIdToken().catch(() => undefined)
-  return token ? { Authorization: `Bearer ${token}` } : {}
-}
-
-function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
-  const normalized = status?.trim().toLowerCase()
-  if (!normalized) return "processing"
-  if (["queued", "pending", "submitted"].includes(normalized)) return "queued"
-  if (["running", "processing", "in_progress", "executing"].includes(normalized)) return "processing"
-  if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
-  if (["failed", "error", "cancelled", "canceled", "blocked"].includes(normalized)) return "failed"
-  return "processing"
-}
+import { useGarmentModelRefresh } from "./use-garment-model-refresh"
 
 function modelStatusLabel(status?: ClothingModel3d["status"]) {
   if (!status || status === "not_requested") return "Not requested"
@@ -54,80 +36,17 @@ export function ItemDetailDrawer({
   onRemove: (itemId: string) => void
   onClose: () => void
 }) {
-  const { updateItem } = useClosetCopilot()
-  const [isRefreshingModel, setIsRefreshingModel] = useState(false)
-  const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
-  const [refreshFailure, setRefreshFailure] = useState<{ taskKey: string | null; message: string } | null>(null)
-  const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
-  const refreshError = refreshFailure?.taskKey === taskKey ? refreshFailure.message : item?.model3d?.error
-  const model = item?.model3d
-  const canRenderInteractiveModel = !taskKey || refreshedTaskKey === taskKey
-
-  const refreshModelStatus = async () => {
-    if (!item?.model3d?.taskId) return
-
-    try {
-      setIsRefreshingModel(true)
-      setRefreshFailure(null)
-      const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
-        cache: "no-store",
-        headers: await authHeaders(),
-      })
-      const payload = (await response.json()) as {
-        error?: string
-        provider?: ClothingModel3d["provider"]
-        status?: string
-        modelUrl?: string
-        thumbnailUrl?: string
-        previewUrl?: string
-      }
-
-      if (!response.ok) {
-        throw new Error(payload.error ?? "Could not refresh the 3D model status.")
-      }
-
-      const status = normalizeModelStatus(payload.status)
-      updateItem(item.id, {
-        model3d: {
-          provider: payload.provider ?? item.model3d.provider,
-          status,
-          taskId: item.model3d.taskId,
-          modelUrl: payload.modelUrl,
-          thumbnailUrl: payload.thumbnailUrl,
-          previewUrl: payload.previewUrl,
-          error: payload.error,
-          completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
-        },
-      })
-      if (item.model3d.provider === "tripo") {
-        setRefreshedTaskKey(`${item.id}:${item.model3d.taskId}`)
-      }
-    } catch (error) {
-      setRefreshFailure({
-        taskKey,
-        message: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
-      })
-    } finally {
-      setIsRefreshingModel(false)
-    }
-  }
-
-  useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Each selection (and each reopen) must refresh its expiring provider asset before the interactive model renders, matching the stage panel's gating.
-    setRefreshedTaskKey(null)
-  }, [taskKey, open])
-
-  useEffect(() => {
-    if (!open) return
-    if (!item?.model3d?.taskId) return
-    if (item.model3d.provider !== "tripo") return
-    if (isRefreshingModel) return
-
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- Provider polling exposes its in-flight status immediately when the selection changes.
-    void refreshModelStatus()
-  }, [open, item?.id, item?.model3d?.provider, item?.model3d?.taskId])
+  const {
+    canRefresh,
+    canRenderInteractiveModel,
+    isRefreshingModel,
+    refreshError,
+    refreshModelStatus,
+  } = useGarmentModelRefresh(item, open)
 
   if (!item) return null
+
+  const model = item.model3d
 
   return (
     <Sheet open={open} onOpenChange={onClose}>
@@ -166,7 +85,7 @@ export function ItemDetailDrawer({
               <p role="status" className="text-sm text-muted-foreground">{refreshError}</p>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              {item.model3d?.taskId ? (
+              {canRefresh ? (
                 <Button
                   type="button"
                   variant="outline"

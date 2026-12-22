@@ -16,6 +16,7 @@ import { FaceCameraCaptureDialog, type FaceCameraCaptureValue } from "@/componen
 import { NativeModelViewer } from "@/components/closet/native-model-viewer"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { authenticatedFetch, parseProviderApiError, readJsonSafe } from "@/lib/client/api-auth"
+import { fetchModelTask, mergeBodyScanTask, type BodyScanTask } from "@/lib/client/model-task"
 import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
 import {
   LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY,
@@ -54,26 +55,9 @@ type BodyScanTaskPayload = {
   provider?: "fal"
   taskId?: string
   status?: string
-  modelUrl?: string
-  thumbnailUrl?: string
-  previewUrl?: string
-  metadata?: unknown
-  extraAssetUrls?: string[]
 }
 
-type BodyScanTaskStatus = "idle" | "queued" | "processing" | "ready" | "failed"
-
-type BodyScanTask = {
-  provider?: "fal"
-  taskId: string
-  status: BodyScanTaskStatus
-  modelUrl?: string
-  thumbnailUrl?: string
-  previewUrl?: string
-  metadata?: unknown
-  extraAssetUrls?: string[]
-  error?: string
-}
+type BodyScanTaskStatus = BodyScanTask["status"]
 
 type FaceBakeState = {
   status: "idle" | "processing" | "ready" | "failed"
@@ -420,7 +404,8 @@ export function LiveBodyScanPanel({
   }, [isTaskHydrated, task])
 
   useEffect(() => {
-    if (!task?.taskId || !isTaskActive || !user) return
+    const taskId = task?.taskId
+    if (!taskId || !isTaskActive || !user) return
 
     if (pollAttempt >= POLL_LIMIT) {
       setTask((current) =>
@@ -435,45 +420,14 @@ export function LiveBodyScanPanel({
       return
     }
 
+    const controller = new AbortController()
     const timeoutId = window.setTimeout(async () => {
       try {
-        const response = await authenticatedFetch(
-          `/api/body-scan/model?taskId=${encodeURIComponent(task.taskId)}`,
-          {
-            cache: "no-store",
-          }
-        )
+        const result = await fetchModelTask("fal", taskId, controller.signal)
+        if (controller.signal.aborted) return
+        setTask((current) => mergeBodyScanTask(current, taskId, result))
 
-        if (!response.ok) {
-          throw await parseProviderApiError(
-            response,
-            "Could not refresh the body scan status.",
-            {
-              feature: "3D body scan",
-              resource: "task",
-            }
-          )
-        }
-
-        const payload = (await readJsonSafe<BodyScanTaskPayload>(response)) ?? {}
-        const nextStatus = normalizeTaskStatus(payload.status)
-        setTask((current) =>
-          current
-            ? {
-                ...current,
-                provider: payload.provider ?? current.provider,
-                status: nextStatus,
-                modelUrl: payload.modelUrl,
-                thumbnailUrl: payload.thumbnailUrl,
-                previewUrl: payload.previewUrl,
-                metadata: payload.metadata,
-                extraAssetUrls: payload.extraAssetUrls,
-                error: payload.error,
-              }
-            : current
-        )
-
-        if (nextStatus === "ready") {
+        if (result.status === "ready") {
           toast({
             title: "3D avatar ready",
             description: "Your generated 3D body render is available below.",
@@ -481,25 +435,24 @@ export function LiveBodyScanPanel({
           return
         }
 
-        if (nextStatus === "failed") {
+        if (result.status === "failed") {
           return
         }
 
         setPollAttempt((current) => current + 1)
       } catch (error) {
-        setTask((current) =>
-          current
-            ? {
-                ...current,
-                status: "failed",
-                error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
-              }
-            : current
-        )
+        if (controller.signal.aborted) return
+        setTask((current) => mergeBodyScanTask(current, taskId, {
+          status: "failed",
+          error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
+        }))
       }
     }, POLL_INTERVAL_MS)
 
-    return () => window.clearTimeout(timeoutId)
+    return () => {
+      window.clearTimeout(timeoutId)
+      controller.abort()
+    }
   }, [isTaskActive, pollAttempt, task?.taskId, user])
 
   useEffect(() => {
@@ -710,51 +663,16 @@ export function LiveBodyScanPanel({
       return
     }
 
+    const { taskId } = task
     try {
-      const response = await authenticatedFetch(
-        `/api/body-scan/model?taskId=${encodeURIComponent(task.taskId)}`,
-        {
-          cache: "no-store",
-        }
-      )
-      if (!response.ok) {
-        throw await parseProviderApiError(
-          response,
-          "Could not refresh the body scan status.",
-          {
-            feature: "3D body scan",
-            resource: "task",
-          }
-        )
-      }
-
-      const payload = (await readJsonSafe<BodyScanTaskPayload>(response)) ?? {}
-      setTask((current) =>
-        current
-          ? {
-              ...current,
-              provider: payload.provider ?? current.provider,
-              status: normalizeTaskStatus(payload.status),
-              modelUrl: payload.modelUrl,
-              thumbnailUrl: payload.thumbnailUrl,
-              previewUrl: payload.previewUrl,
-              metadata: payload.metadata,
-              extraAssetUrls: payload.extraAssetUrls,
-              error: payload.error,
-            }
-          : current
-      )
+      const result = await fetchModelTask("fal", taskId)
+      setTask((current) => mergeBodyScanTask(current, taskId, result))
       setPollAttempt((current) => current + 1)
     } catch (error) {
-      setTask((current) =>
-        current
-          ? {
-              ...current,
-              status: "failed",
-              error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
-            }
-          : current
-      )
+      setTask((current) => mergeBodyScanTask(current, taskId, {
+        status: "failed",
+        error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
+      }))
     }
   }
 
@@ -820,10 +738,12 @@ export function LiveBodyScanPanel({
             : "The current FAL model uses the front view. The side capture is kept for later review and future upgrades.",
       })
     } catch (error) {
-      setTask({
+      const message = error instanceof Error ? error.message : "Failed to start the body scan job."
+      toast({ title: "3D generation unavailable", description: message })
+      setTask((current) => current?.modelUrl ? current : {
         taskId: `failed-${Date.now()}`,
         status: "failed",
-        error: error instanceof Error ? error.message : "Failed to start the body scan job.",
+        error: message,
       })
     } finally {
       setIsSubmitting(false)

@@ -88,6 +88,8 @@ export type AuthUser = {
   photoURL: string | null
 }
 
+type ItemUpdate = Partial<ClothingItem> | ((item: ClothingItem) => Partial<ClothingItem> | null)
+
 type ClosetCopilotContextValue = {
   items: ClothingItem[]
   outfits: Outfit[]
@@ -102,7 +104,7 @@ type ClosetCopilotContextValue = {
   syncError: string | null
   isFirebaseConfigured: boolean
   addItems: (incomingItems: ClothingItem[]) => void
-  updateItem: (itemId: string, updates: Partial<ClothingItem>) => void
+  updateItem: (itemId: string, update: ItemUpdate) => void
   removeItem: (itemId: string) => void
   addLiveCapture: (capture: LiveCapture) => void
   removeLiveCapture: (captureId: string) => void
@@ -351,19 +353,24 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  const updateItem = useCallback((itemId: string, updates: Partial<ClothingItem>) => {
-    setItems((prevItems) =>
-      prevItems.map((item) =>
-        item.id === itemId
-          ? normalizeClothingItem({
-              ...item,
-              ...updates,
-              sourceImage: updates.sourceImage ?? item.sourceImage,
-              model3d: updates.model3d ?? item.model3d,
-            })
-          : item
-      )
-    )
+  const updateItem = useCallback((itemId: string, update: ItemUpdate) => {
+    setItems((prevItems) => {
+      const index = prevItems.findIndex((item) => item.id === itemId)
+      if (index === -1) return prevItems
+
+      const item = prevItems[index]
+      const updates = typeof update === "function" ? update(item) : update
+      if (!updates) return prevItems
+
+      const nextItems = [...prevItems]
+      nextItems[index] = normalizeClothingItem({
+        ...item,
+        ...updates,
+        sourceImage: updates.sourceImage ?? item.sourceImage,
+        model3d: updates.model3d ?? item.model3d,
+      })
+      return nextItems
+    })
   }, [])
 
   const removeItem = useCallback((itemId: string) => {

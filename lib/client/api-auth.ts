@@ -130,11 +130,9 @@ export function classifyProviderApiError(
       code: "not_found",
       requiresRegeneration: isOwnedTaskResource,
       retryable: false,
-      message:
-        cleanedServerError ||
-        (isOwnedTaskResource
-          ? "This generation task was not found for your account or is a legacy local task. Start a new generation to continue."
-          : "The requested resource was not found."),
+      message: isOwnedTaskResource
+        ? "This generation task is unavailable for your account. Start a new generation to continue."
+        : cleanedServerError || "The requested resource was not found.",
     })
   }
 
