@@ -10,7 +10,7 @@ Closet Copilot is an experimental AI wardrobe and personal styling app. It track
 | --- | --- |
 | Node.js 24.x | Everything. |
 | pnpm 10.32.1 | Everything. The package manifest pins it. With Corepack installed, run `corepack enable` or prefix each pnpm command with `corepack`. |
-| Java 25 or newer | Firebase emulator rule tests only. See [Java without a system install](docs/firebase-security.md#java-without-a-system-install). |
+| Java 25 or newer | Firebase emulator rule tests and account isolation tests. See [Java without a system install](docs/firebase-security.md#java-without-a-system-install). |
 | Chromium for Playwright | Browser tests only. Install with `pnpm exec playwright install --with-deps chromium`. On Linux, `--with-deps` installs system libraries and needs root. |
 
 ## Local development

@@ -146,6 +146,7 @@ type ClosetCopilotContextValue = {
 }
 
 const ClosetCopilotContext = createContext<ClosetCopilotContextValue | null>(null)
+const ClosetNoticesContext = createContext<ReactNode>(null)
 
 function areSameOutfit(a: Outfit, b: Outfit) {
   if (a.occasion !== b.occasion || a.items.length !== b.items.length) return false
@@ -814,8 +815,8 @@ function ClosetIdentityProvider({
     ]
   )
 
-  return (
-    <ClosetCopilotContext.Provider value={value}>
+  const notices = (
+    <>
       {cloudRead?.outcome === "failed" || saveError ? (
         <Alert variant="destructive" className="flex flex-wrap items-center justify-between gap-2 rounded-none">
           <AlertDescription>
@@ -837,6 +838,11 @@ function ClosetIdentityProvider({
           </AlertDescription>
         </Alert>
       ) : null}
+    </>
+  )
+
+  return (
+    <ClosetCopilotContext.Provider value={value}>
       {showMediaPrompt && uid ? (
         <SignedOutMediaPrompt
           onAdd={addSignedOutMedia}
@@ -845,7 +851,9 @@ function ClosetIdentityProvider({
           status={mediaStatus}
         />
       ) : null}
-      <Fragment key={pageGeneration}>{children}</Fragment>
+      <ClosetNoticesContext.Provider value={notices}>
+        <Fragment key={pageGeneration}>{children}</Fragment>
+      </ClosetNoticesContext.Provider>
     </ClosetCopilotContext.Provider>
   )
 }
@@ -857,4 +865,9 @@ export function useClosetCopilot() {
   }
 
   return context
+}
+
+/** Sync warnings, placed by the layout where the sidebar cannot cover them. */
+export function ClosetNotices() {
+  return useContext(ClosetNoticesContext)
 }

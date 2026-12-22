@@ -11,7 +11,10 @@ async function openPausedCloset(app: ClosetApp, network: Network) {
   await app.open("/scan", { storage: { [CLOSET]: wardrobe("Signed-out garment") } })
   await app.switchTo(uid)
   await expect(retryButton(app)).toBeVisible()
-  await expect(app.page.getByRole("alert").filter({ hasText: "Closet edits are not saved" })).toBeVisible()
+  const warning = app.page.getByRole("alert").filter({ hasText: "Closet edits are not saved" })
+  await expect(warning).toBeVisible()
+  // A trial click fails if another element, such as the sidebar, covers the start of the text.
+  await warning.getByText("Could not load your cloud closet").click({ trial: true, position: { x: 4, y: 8 } })
   return uid
 }
 
