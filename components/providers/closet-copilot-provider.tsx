@@ -23,6 +23,14 @@ import {
   isFirebaseConfigured,
 } from "@/lib/firebase/client"
 import {
+  clearCapturedMediaLocalStorage,
+  CLOSET_STATE_STORAGE_KEY,
+  LIVE_CAPTURE_STORAGE_KEY,
+  safeGetStorageItem,
+  safeRemoveStorageItem,
+  safeSetStorageItem,
+} from "@/lib/client/media-storage"
+import {
   normalizeClothingItem,
   type ClothingItem,
   type LiveCapture,
@@ -35,9 +43,8 @@ import {
   type OutfitRecommendation,
   type WeatherSnapshot,
 } from "@/lib/wardrobe-intelligence"
+import { toast } from "@/hooks/use-toast"
 
-const STORAGE_KEY = "closet-copilot-state-v1"
-const LIVE_CAPTURE_STORAGE_KEY = "closet-copilot-live-captures-v1"
 const DEMO_ITEM_IDS = new Set(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"])
 const DEMO_OUTFIT_IDS = new Set(["o1", "o2", "o3", "o4"])
 
@@ -90,7 +97,9 @@ type ClosetCopilotContextValue = {
   styleScore: number
   user: AuthUser | null
   authReady: boolean
+  storageHydrated: boolean
   isSyncing: boolean
+  syncError: string | null
   isFirebaseConfigured: boolean
   addItems: (incomingItems: ClothingItem[]) => void
   updateItem: (itemId: string, updates: Partial<ClothingItem>) => void
@@ -98,6 +107,8 @@ type ClosetCopilotContextValue = {
   addLiveCapture: (capture: LiveCapture) => void
   removeLiveCapture: (captureId: string) => void
   clearLiveCaptures: (captureIds?: string[]) => void
+  clearAllCapturedMedia: () => void
+  clearLocalClosetState: () => void
   saveRecommendation: (recommendation: OutfitRecommendation, occasion: string) => Outfit
   markOutfitWorn: (outfitId: string, itemIds?: string[]) => void
   signInWithGoogle: () => Promise<void>
@@ -123,7 +134,7 @@ function toAuthUser(user: User | null): AuthUser | null {
 
 function readLocalState(): PersistedState | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY)
+    const raw = safeGetStorageItem(CLOSET_STATE_STORAGE_KEY)
     if (!raw) return null
     return JSON.parse(raw) as PersistedState
   } catch {
@@ -132,12 +143,12 @@ function readLocalState(): PersistedState | null {
 }
 
 function writeLocalState(state: PersistedState) {
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+  return safeSetStorageItem(CLOSET_STATE_STORAGE_KEY, JSON.stringify(state))
 }
 
 function readLiveCaptureState(): PersistedLiveCaptureState | null {
   try {
-    const raw = window.localStorage.getItem(LIVE_CAPTURE_STORAGE_KEY)
+    const raw = safeGetStorageItem(LIVE_CAPTURE_STORAGE_KEY)
     if (!raw) return null
     return JSON.parse(raw) as PersistedLiveCaptureState
   } catch {
@@ -146,7 +157,7 @@ function readLiveCaptureState(): PersistedLiveCaptureState | null {
 }
 
 function writeLiveCaptureState(state: PersistedLiveCaptureState) {
-  window.localStorage.setItem(LIVE_CAPTURE_STORAGE_KEY, JSON.stringify(state))
+  return safeSetStorageItem(LIVE_CAPTURE_STORAGE_KEY, JSON.stringify(state))
 }
 
 function isDemoItem(item: ClothingItem) {
@@ -205,6 +216,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
   const [hydrated, setHydrated] = useState(false)
   const [authReady, setAuthReady] = useState(false)
   const [isSyncing, setIsSyncing] = useState(false)
+  const [syncError, setSyncError] = useState<string | null>(null)
   const [user, setUser] = useState<AuthUser | null>(null)
 
   useEffect(() => {
@@ -234,6 +246,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
         if (!active) return
 
         setIsSyncing(true)
+        setSyncError(null)
         setHydrated(false)
         setUser(toAuthUser(firebaseUser))
 
@@ -248,6 +261,7 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
               const normalized = normalizeState(local)
               setItems(normalized.items)
               setOutfits(normalized.outfits)
+              setLiveCaptures(normalizeLiveCaptureState(readLiveCaptureState()))
 
               await setDoc(
                 userStateDoc(firebaseUser.uid),
@@ -263,6 +277,9 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
             applyState(readLocalState())
           }
         } catch {
+          if (active) {
+            setSyncError("Could not sync with Firestore. Using local browser state for now.")
+          }
           applyState(readLocalState())
         } finally {
           if (active) {
@@ -291,19 +308,37 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
     if (user && firestoreDb) {
       void setDoc(userStateDoc(user.uid), removeUndefinedDeep(payload), { merge: true })
+        .then(() => {
+          setSyncError(null)
+        })
+        .catch(() => {
+          setSyncError("Could not save latest changes to Firestore.")
+        })
       return
     }
 
-    writeLocalState(payload)
+    const result = writeLocalState(payload)
+    if (!result.ok && result.quotaExceeded) {
+      toast({
+        title: "Browser storage full",
+        description: "Clear unused photos or captured media in Settings to keep saving locally.",
+      })
+    }
   }, [items, outfits, hydrated, user])
 
   useEffect(() => {
     if (!hydrated) return
 
-    writeLiveCaptureState({
+    const result = writeLiveCaptureState({
       liveCaptures,
       updatedAt: new Date().toISOString(),
     })
+    if (!result.ok && result.quotaExceeded) {
+      toast({
+        title: "Browser storage full",
+        description: "Clear older live captures before saving additional frames.",
+      })
+    }
   }, [liveCaptures, hydrated])
 
   const addItems = useCallback((incomingItems: ClothingItem[]) => {
@@ -360,6 +395,17 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
 
     const blockedIds = new Set(captureIds)
     setLiveCaptures((prevCaptures) => prevCaptures.filter((capture) => !blockedIds.has(capture.id)))
+  }, [])
+
+  const clearAllCapturedMedia = useCallback(() => {
+    setLiveCaptures([])
+    clearCapturedMediaLocalStorage()
+  }, [])
+
+  const clearLocalClosetState = useCallback(() => {
+    setItems([])
+    setOutfits([])
+    safeRemoveStorageItem(CLOSET_STATE_STORAGE_KEY)
   }, [])
 
   const saveRecommendation = useCallback(
@@ -444,7 +490,9 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       styleScore,
       user,
       authReady,
+      storageHydrated: hydrated,
       isSyncing,
+      syncError,
       isFirebaseConfigured,
       addItems,
       updateItem,
@@ -452,6 +500,8 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       addLiveCapture,
       removeLiveCapture,
       clearLiveCaptures,
+      clearAllCapturedMedia,
+      clearLocalClosetState,
       saveRecommendation,
       markOutfitWorn,
       signInWithGoogle,
@@ -466,14 +516,17 @@ export function ClosetCopilotProvider({ children }: { children: ReactNode }) {
       styleScore,
       user,
       authReady,
+      hydrated,
       isSyncing,
-      isFirebaseConfigured,
+      syncError,
       addItems,
       updateItem,
       removeItem,
       addLiveCapture,
       removeLiveCapture,
       clearLiveCaptures,
+      clearAllCapturedMedia,
+      clearLocalClosetState,
       saveRecommendation,
       markOutfitWorn,
       signInWithGoogle,

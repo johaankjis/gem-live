@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
+import { formatUtcDateLabel } from "@/lib/client/media-storage"
 import type { ClothingItem } from "@/lib/data"
 
 const colorMap: Record<string, string> = {
@@ -117,7 +118,7 @@ export function ClothingItemCard({
         </div>
         <div className="flex items-center justify-between text-[10px] text-muted-foreground">
           <span>Worn {item.wearCount}x</span>
-          <span>Last: {new Date(item.lastWorn).toLocaleDateString("en-US", { month: "short", day: "numeric" })}</span>
+          <span>Last: {formatUtcDateLabel(item.lastWorn)}</span>
         </div>
       </div>
     </div>

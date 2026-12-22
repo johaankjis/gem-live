@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react"
 import { useSearchParams } from "next/navigation"
 import { getDownloadURL, ref, uploadString } from "firebase/storage"
 import { Camera, Check, ChevronsUpDown, Images, Loader2, Plus, Trash2, Upload } from "lucide-react"
@@ -27,7 +27,22 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Switch } from "@/components/ui/switch"
-import { firebaseStorage } from "@/lib/firebase/client"
+import {
+  authenticatedFetch,
+  isProviderApiError,
+  parseProviderApiError,
+  readJsonSafe,
+} from "@/lib/client/api-auth"
+import {
+  formatUtcDateLabel,
+  prepareWardrobeSourceImageForUpload,
+  validateImageFileForUpload,
+} from "@/lib/client/media-storage"
+import {
+  buildWardrobeSourceImagePath,
+  firebaseAuth,
+  firebaseStorage,
+} from "@/lib/firebase/client"
 import { cn } from "@/lib/utils"
 import {
   DEFAULT_CLOTHING_CATEGORIES,
@@ -55,6 +70,8 @@ type PendingItemDraft = {
   source: "upload" | "live-capture"
   liveCaptureId?: string
 }
+
+const MAX_RAW_INPUT_BYTES = 25 * 1024 * 1024
 
 function normalizeCategoryInput(value: string) {
   return value.trim().replace(/\s+/g, " ")
@@ -93,13 +110,17 @@ function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
   return "processing"
 }
 
-async function uploadSourceImage(itemId: string, imageDataUrl: string) {
+async function uploadSourceImage(uid: string, itemId: string, imageDataUrl: string) {
   if (!firebaseStorage) {
     throw new Error("Configure Firebase Storage before generating 3D wardrobe assets.")
   }
 
-  const imageRef = ref(firebaseStorage, `wardrobe-source-images/${itemId}.jpg`)
-  await uploadString(imageRef, imageDataUrl, "data_url")
+  const storagePath = buildWardrobeSourceImagePath(uid, itemId)
+  const prepared = await prepareWardrobeSourceImageForUpload(imageDataUrl)
+  const imageRef = ref(firebaseStorage, storagePath)
+  await uploadString(imageRef, prepared.dataUrl, "data_url", {
+    contentType: prepared.contentType,
+  })
   return getDownloadURL(imageRef)
 }
 
@@ -141,12 +162,21 @@ export function ScanContent() {
   } = useClosetCopilot()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const autoOpenedLiveCaptureRef = useRef(false)
+  const isMountedRef = useRef(true)
   const [isPreparing, setIsPreparing] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [draft, setDraft] = useState<PendingItemDraft | null>(null)
   const [categoryPickerOpen, setCategoryPickerOpen] = useState(false)
   const [categoryQuery, setCategoryQuery] = useState("")
   const canGenerate3d = Boolean(user && firebaseStorage)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
   const categoryOptions = useMemo(() => {
     const unique = new Map<string, string>()
 
@@ -171,11 +201,14 @@ export function ScanContent() {
     (category) => category.toLowerCase() === normalizedCategoryQuery.toLowerCase()
   )
 
-  const openLiveCaptureDraft = (capture: LiveCapture) => {
-    setDraft(createDraftFromLiveCapture(capture, canGenerate3d))
-    setCategoryPickerOpen(false)
-    setCategoryQuery("")
-  }
+  const openLiveCaptureDraft = useCallback(
+    (capture: LiveCapture) => {
+      setDraft(createDraftFromLiveCapture(capture, canGenerate3d))
+      setCategoryPickerOpen(false)
+      setCategoryQuery("")
+    },
+    [canGenerate3d]
+  )
 
   useEffect(() => {
     const source = searchParams.get("source")
@@ -187,51 +220,75 @@ export function ScanContent() {
     autoOpenedLiveCaptureRef.current = true
     // eslint-disable-next-line react-hooks/set-state-in-effect -- A draft requested by the URL can open once the persisted capture has loaded.
     openLiveCaptureDraft(liveCaptures[0])
-  }, [draft, isPreparing, liveCaptures, searchParams, canGenerate3d])
+  }, [draft, isPreparing, liveCaptures, searchParams, openLiveCaptureDraft])
 
   const syncModelTask = async (itemId: string, taskId: string) => {
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await sleep(4000)
+      if (!isMountedRef.current) return
 
-      const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(taskId)}`, {
-        cache: "no-store",
-      })
-      const payload = (await response.json()) as ModelTaskPayload
+      try {
+        const response = await authenticatedFetch(
+          `/api/wardrobe/model?taskId=${encodeURIComponent(taskId)}`,
+          {
+            cache: "no-store",
+          }
+        )
 
-      if (!response.ok) {
+        if (!response.ok) {
+          const apiError = await parseProviderApiError(
+            response,
+            "Failed to refresh 3D model status.",
+            {
+              feature: "3D garment generation",
+              resource: "task",
+            }
+          )
+          updateItem(itemId, {
+            model3d: {
+              provider: "tripo",
+              status: apiError.requiresSignIn ? "blocked" : "failed",
+              taskId,
+              error: apiError.message,
+            },
+          })
+          return
+        }
+
+        const payload = (await readJsonSafe<ModelTaskPayload>(response)) ?? {}
+        const status = normalizeModelStatus(payload.status)
         updateItem(itemId, {
           model3d: {
             provider: payload.provider ?? "tripo",
-            status: "failed",
+            status,
             taskId,
-            error: payload.error ?? "Failed to refresh 3D model status.",
+            modelUrl: payload.modelUrl,
+            thumbnailUrl: payload.thumbnailUrl,
+            previewUrl: payload.previewUrl,
+            completedAt: status === "ready" ? new Date().toISOString() : undefined,
           },
         })
-        return
-      }
 
-      const status = normalizeModelStatus(payload.status)
-      updateItem(itemId, {
-        model3d: {
-          provider: payload.provider ?? "tripo",
-          status,
-          taskId,
-          modelUrl: payload.modelUrl,
-          thumbnailUrl: payload.thumbnailUrl,
-          previewUrl: payload.previewUrl,
-          completedAt: status === "ready" ? new Date().toISOString() : undefined,
-        },
-      })
+        if (status === "ready") {
+          toast({
+            title: "3D model ready",
+            description: "Your garment model is now attached to the wardrobe item.",
+          })
+          return
+        }
 
-      if (status === "ready") {
-        toast({
-          title: "3D model ready",
-          description: "Your garment model is now attached to the wardrobe item.",
+        if (status === "failed") {
+          return
+        }
+      } catch (error) {
+        updateItem(itemId, {
+          model3d: {
+            provider: "tripo",
+            status: "failed",
+            taskId,
+            error: error instanceof Error ? error.message : "Failed to refresh 3D model status.",
+          },
         })
-        return
-      }
-
-      if (status === "failed") {
         return
       }
     }
@@ -239,7 +296,12 @@ export function ScanContent() {
 
   const request3dModel = async (item: ClothingItem, imageDataUrl: string) => {
     try {
-      const remoteUrl = await uploadSourceImage(item.id, imageDataUrl)
+      const signedInUid = firebaseAuth?.currentUser?.uid ?? user?.uid
+      if (!signedInUid) {
+        throw new Error("Sign in before uploading source images for 3D generation.")
+      }
+
+      const remoteUrl = await uploadSourceImage(signedInUid, item.id, imageDataUrl)
       updateItem(item.id, {
         sourceImage: {
           kind: "remote-url",
@@ -252,16 +314,27 @@ export function ScanContent() {
         },
       })
 
-      const response = await fetch("/api/wardrobe/model", {
+      const response = await authenticatedFetch("/api/wardrobe/model", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ imageUrl: remoteUrl }),
       })
-      const payload = (await response.json()) as ModelTaskPayload
 
-      if (!response.ok || !payload.taskId) {
+      if (!response.ok) {
+        throw await parseProviderApiError(
+          response,
+          "Could not start the 3D model job.",
+          {
+            feature: "3D garment generation",
+            resource: "model",
+          }
+        )
+      }
+
+      const payload = (await readJsonSafe<ModelTaskPayload>(response)) ?? {}
+      if (!payload.taskId) {
         throw new Error(payload.error ?? "Could not start the 3D model job.")
       }
 
@@ -281,13 +354,18 @@ export function ScanContent() {
       await syncModelTask(item.id, payload.taskId)
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to create a 3D model."
-      const blocked = message.toLowerCase().includes("storage/unauthorized")
+      const blocked =
+        (isProviderApiError(error) && error.requiresSignIn) ||
+        message.toLowerCase().includes("storage/unauthorized") ||
+        message.toLowerCase().includes("sign in")
       updateItem(item.id, {
         model3d: {
           provider: "tripo",
           status: blocked ? "blocked" : "failed",
           error: blocked
-            ? "Sign in and allow Firebase Storage uploads before generating 3D models."
+            ? isProviderApiError(error)
+              ? error.message
+              : "Sign in and allow Firebase Storage uploads before generating 3D models."
             : message,
           requestedAt: item.model3d?.requestedAt ?? new Date().toISOString(),
         },
@@ -310,6 +388,15 @@ export function ScanContent() {
     const file = event.target.files?.[0]
     event.target.value = ""
     if (!file) return
+
+    const validation = validateImageFileForUpload(file, MAX_RAW_INPUT_BYTES)
+    if (!validation.ok) {
+      toast({
+        title: "Invalid image",
+        description: validation.error,
+      })
+      return
+    }
 
     try {
       setIsPreparing(true)
@@ -478,7 +565,11 @@ export function ScanContent() {
                     />
                     <div className="flex items-center justify-between gap-2 p-3">
                       <p className="text-xs text-muted-foreground">
-                        {new Date(capture.createdAt).toLocaleString()}
+                        {formatUtcDateLabel(capture.createdAt, {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })}
                       </p>
                       <div className="flex items-center gap-2">
                         <Button type="button" size="sm" variant="outline" onClick={() => dismissLiveCapture(capture.id)}>
@@ -500,18 +591,26 @@ export function ScanContent() {
           <Card>
             <CardContent className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
-                <p className="font-medium">Sign in to enable 3D wardrobe models</p>
+                <p className="font-medium">
+                  {isFirebaseConfigured
+                    ? "Sign in to enable 3D wardrobe models"
+                    : "Manual local-mode scanning active"}
+                </p>
                 <p className="text-sm text-muted-foreground">
-                  Google sign-in is required before Firebase Storage can upload the source image for Tripo.
+                  {isFirebaseConfigured
+                    ? "Manual closet entries work locally while signed out. Sign in with Google to upload a JPEG source image to your private Firebase Storage folder for 3D generation."
+                    : "Firebase is not configured in this environment. You can still upload photos, save items, and review live captures in local browser storage."}
                 </p>
               </div>
-              <Button
-                type="button"
-                onClick={handleSignIn}
-                disabled={!authReady || isSyncing || !isFirebaseConfigured}
-              >
-                Sign In with Google
-              </Button>
+              {isFirebaseConfigured ? (
+                <Button
+                  type="button"
+                  onClick={handleSignIn}
+                  disabled={!authReady || isSyncing}
+                >
+                  Sign In with Google
+                </Button>
+              ) : null}
             </CardContent>
           </Card>
         )}
@@ -527,7 +626,7 @@ export function ScanContent() {
             </div>
             <p className="mb-1 font-medium">Drop photos here or click to upload</p>
             <p className="mb-4 max-w-sm text-sm text-muted-foreground">
-              Best results come from a clear photo of one clothing item by itself.
+              Best results come from a clear photo of one clothing item by itself. Photos stay in local browser storage unless you sign in and enable 3D generation.
             </p>
             <input
               ref={fileInputRef}
@@ -656,8 +755,10 @@ export function ScanContent() {
                   <p className="text-sm font-medium">Generate 3D model</p>
                   <p className="text-sm text-muted-foreground">
                     {canGenerate3d
-                      ? "Starts a Tripo job after the item is added to the closet."
-                      : "Sign in first to enable Firebase Storage uploads for 3D generation."}
+                      ? "Converts the photo to JPEG (max 10 MiB), uploads it to your private Storage folder, and starts a Tripo job."
+                      : isFirebaseConfigured
+                        ? "Sign in first to enable private Firebase Storage uploads for 3D generation."
+                        : "Unavailable in local mode while Firebase Storage is not configured."}
                   </p>
                 </div>
                 <Switch

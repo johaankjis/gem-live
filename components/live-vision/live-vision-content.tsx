@@ -1,8 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import {
+  AlertCircle,
   Video,
   VideoOff,
   Camera,
@@ -16,6 +17,7 @@ import {
   Hand,
   Images,
   PlusSquare,
+  Trash2,
   UserSquare2,
 } from "lucide-react"
 import {
@@ -24,6 +26,7 @@ import {
 } from "firebase/ai"
 import { LiveBodyScanPanel } from "@/components/body-scan/live-body-scan-panel"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -53,6 +56,12 @@ type ChatMessage = {
 
 const liveModelName =
   process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL ?? "gemini-2.5-flash-native-audio-preview-12-2025"
+
+const INITIAL_SYSTEM_MESSAGE: ChatMessage = {
+  id: "system-initial",
+  role: "system",
+  content: "Start Live Vision to open a real Gemini Live session with camera + voice.",
+}
 
 function getLiveStartupErrorMessage(error: unknown) {
   if (!(error instanceof Error)) {
@@ -237,21 +246,26 @@ function getSnapshotPrompt(mode: LiveMode) {
 
 export function LiveVisionContent() {
   const router = useRouter()
-  const { addLiveCapture, liveCaptures } = useClosetCopilot()
+  const {
+    user,
+    authReady,
+    isSyncing,
+    isFirebaseConfigured,
+    signInWithGoogle,
+    addLiveCapture,
+    clearLiveCaptures,
+    liveCaptures,
+  } = useClosetCopilot()
   const [isLive, setIsLive] = useState(false)
   const [isMuted, setIsMuted] = useState(false)
   const [isCapturing, setIsCapturing] = useState(false)
   const [autoDetect, setAutoDetect] = useState(true)
   const [mode, setMode] = useState<LiveMode>("scan")
   const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected")
+  const [liveError, setLiveError] = useState<string | null>(null)
   const [lastSessionCaptureIds, setLastSessionCaptureIds] = useState<string[]>([])
   const [reviewDialogOpen, setReviewDialogOpen] = useState(false)
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    createMessage(
-      "system",
-      "Start Live Vision to open a real Gemini Live session with camera + voice."
-    ),
-  ])
+  const [messages, setMessages] = useState<ChatMessage[]>([INITIAL_SYSTEM_MESSAGE])
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -265,20 +279,20 @@ export function LiveVisionContent() {
   const liveSessionIdRef = useRef<string | null>(null)
   const lastInputTranscriptRef = useRef("")
 
-  const setCameraStream = (stream: MediaStream | null) => {
+  const setCameraStream = useCallback((stream: MediaStream | null) => {
     const video = videoRef.current
     if (!video) return
     video.srcObject = stream
-  }
+  }, [])
 
-  const stopFrameLoop = () => {
+  const stopFrameLoop = useCallback(() => {
     if (frameIntervalRef.current !== null) {
       window.clearInterval(frameIntervalRef.current)
       frameIntervalRef.current = null
     }
-  }
+  }, [])
 
-  const getCurrentFrameDataUrl = () => {
+  const getCurrentFrameDataUrl = useCallback(() => {
     const video = videoRef.current
     if (!video || video.readyState < 2) return null
 
@@ -295,9 +309,9 @@ export function LiveVisionContent() {
 
     context.drawImage(video, 0, 0, width, height)
     return canvas.toDataURL("image/jpeg", 0.75)
-  }
+  }, [])
 
-  const sendCurrentFrame = async (dataUrl?: string) => {
+  const sendCurrentFrame = useCallback(async (dataUrl?: string) => {
     const session = liveSessionRef.current
     if (!session) return
 
@@ -311,35 +325,35 @@ export function LiveVisionContent() {
       mimeType: "image/jpeg",
       data: encoded,
     })
-  }
+  }, [getCurrentFrameDataUrl])
 
-  const startFrameLoop = () => {
+  const startFrameLoop = useCallback(() => {
     stopFrameLoop()
     frameIntervalRef.current = window.setInterval(() => {
       void sendCurrentFrame().catch(() => {
         // Avoid noisy UI for intermittent frame transport issues.
       })
     }, 1000)
-  }
+  }, [sendCurrentFrame, stopFrameLoop])
 
-  const stopMediaTracks = () => {
+  const stopMediaTracks = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop())
       streamRef.current = null
     }
     setCameraStream(null)
-  }
+  }, [setCameraStream])
 
-  const stopAudioConversation = async () => {
+  const stopAudioConversation = useCallback(async () => {
     if (!audioControllerRef.current) return
     try {
       await audioControllerRef.current.stop()
     } finally {
       audioControllerRef.current = null
     }
-  }
+  }, [])
 
-  const closeLiveSession = async () => {
+  const closeLiveSession = useCallback(async () => {
     const session = liveSessionRef.current
     if (!session) return
     liveSessionRef.current = null
@@ -348,9 +362,9 @@ export function LiveVisionContent() {
     } catch {
       // Best-effort close.
     }
-  }
+  }, [])
 
-  const stopLive = async ({ openReview = false }: { openReview?: boolean } = {}) => {
+  const stopLive = useCallback(async ({ openReview = false }: { openReview?: boolean } = {}) => {
     const capturedIds = [...sessionCaptureIdsRef.current]
 
     closedRef.current = true
@@ -369,7 +383,7 @@ export function LiveVisionContent() {
     if (openReview && capturedIds.length > 0) {
       setReviewDialogOpen(true)
     }
-  }
+  }, [closeLiveSession, stopAudioConversation, stopFrameLoop, stopMediaTracks])
 
   const handleAssistantChunk = (text: string, turnComplete?: boolean) => {
     if (!text) return
@@ -399,8 +413,31 @@ export function LiveVisionContent() {
   }
 
   const startLive = async () => {
+    if (!user) {
+      const message = isFirebaseConfigured
+        ? "Sign in with Google before starting a Gemini Live session."
+        : "Gemini Live requires Firebase sign-in and live provider credentials."
+      setLiveError(message)
+      toast({
+        title: "Sign in required",
+        description: message,
+      })
+      return
+    }
+
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      const message = "Camera access is unavailable in this browser context."
+      setLiveError(message)
+      toast({
+        title: "Camera unavailable",
+        description: message,
+      })
+      return
+    }
+
     try {
       closedRef.current = false
+      setLiveError(null)
       setConnectionState("connecting")
       setReviewDialogOpen(false)
       setLastSessionCaptureIds([])
@@ -462,9 +499,11 @@ export function LiveVisionContent() {
           }
         } catch (error) {
           if (!closedRef.current) {
+            const errorMessage = error instanceof Error ? error.message : "Connection closed unexpectedly."
+            setLiveError(errorMessage)
             toast({
               title: "Live session interrupted",
-              description: error instanceof Error ? error.message : "Connection closed unexpectedly.",
+              description: errorMessage,
             })
 
             const captureCount = sessionCaptureIdsRef.current.length
@@ -483,9 +522,11 @@ export function LiveVisionContent() {
       await sendCurrentFrame()
     } catch (error) {
       await stopLive()
+      const message = getLiveStartupErrorMessage(error)
+      setLiveError(message)
       toast({
         title: "Unable to start live",
-        description: getLiveStartupErrorMessage(error),
+        description: message,
       })
     }
   }
@@ -614,7 +655,7 @@ export function LiveVisionContent() {
 
   useEffect(() => {
     setCameraStream(streamRef.current)
-  }, [isLive])
+  }, [isLive, setCameraStream])
 
   useEffect(() => {
     if (!isLive) return
@@ -623,7 +664,7 @@ export function LiveVisionContent() {
     } else {
       stopFrameLoop()
     }
-  }, [autoDetect, isLive])
+  }, [autoDetect, isLive, startFrameLoop, stopFrameLoop])
 
   useEffect(() => {
     const session = liveSessionRef.current
@@ -640,7 +681,7 @@ export function LiveVisionContent() {
     return () => {
       void stopLive()
     }
-  }, [])
+  }, [stopLive])
 
   const lastSessionCaptures = useMemo(() => {
     if (lastSessionCaptureIds.length === 0) return []
@@ -702,10 +743,19 @@ export function LiveVisionContent() {
                       Opens a real Gemini Live session with on-page camera preview and realtime voice.
                     </p>
                   </div>
-                  <Button onClick={() => void toggleLive()} className="gap-1.5">
+                  <Button
+                    type="button"
+                    onClick={() => void toggleLive()}
+                    disabled={connectionState === "connecting"}
+                    className="gap-1.5"
+                  >
                     <Video className="size-4" />
-                    Start Session
+                    {connectionState === "connecting" ? "Connecting..." : "Start Session"}
                   </Button>
+                  <p className="max-w-xs text-[11px] text-muted-foreground">
+                    Camera and microphone stream only while Live is active. Captured frames stay on this device until
+                    you save or clear them.
+                  </p>
                 </div>
               ) : (
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/70 via-black/20 to-transparent p-4">
@@ -751,6 +801,39 @@ export function LiveVisionContent() {
 
             <ScrollArea className="flex-1 h-0">
               <div className="p-3 space-y-4">
+                {authReady && !user && mode !== "body-scan" ? (
+                  <Alert>
+                    <AlertCircle className="size-4" />
+                    <AlertTitle>{isFirebaseConfigured ? "Sign in required for Gemini Live" : "Local mode active"}</AlertTitle>
+                    <AlertDescription className="space-y-2">
+                      <p>
+                        {isFirebaseConfigured
+                          ? "Sign in with Google to open a realtime Gemini Live session. You can still review or clear saved captures locally."
+                          : "Firebase auth is not configured locally. Realtime Gemini Live requires sign-in and live provider credentials."}
+                      </p>
+                      {isFirebaseConfigured ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={isSyncing}
+                          onClick={() => void signInWithGoogle()}
+                        >
+                          Sign in with Google
+                        </Button>
+                      ) : null}
+                    </AlertDescription>
+                  </Alert>
+                ) : null}
+
+                {liveError ? (
+                  <Alert variant="destructive">
+                    <AlertCircle className="size-4" />
+                    <AlertTitle>Live session issue</AlertTitle>
+                    <AlertDescription>{liveError}</AlertDescription>
+                  </Alert>
+                ) : null}
+
                 {mode === "body-scan" ? (
                   <LiveBodyScanPanel isLive={isLive} captureLiveImage={captureBodyScanFrame} />
                 ) : null}
@@ -825,15 +908,34 @@ export function LiveVisionContent() {
                         ))}
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="w-full gap-1.5 text-xs"
-                        onClick={() => router.push("/scan?source=live")}
-                      >
-                        <Images className="size-3.5" />
-                        Review in Scan & Add
-                      </Button>
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="flex-1 gap-1.5 text-xs"
+                          onClick={() => router.push("/scan?source=live")}
+                        >
+                          <Images className="size-3.5" />
+                          Review in Scan & Add
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          className="gap-1 text-xs text-muted-foreground hover:text-destructive"
+                          onClick={() => {
+                            clearLiveCaptures()
+                            toast({
+                              title: "Capture queue cleared",
+                              description: "Removed queued live frames from local storage.",
+                            })
+                          }}
+                        >
+                          <Trash2 className="size-3.5" />
+                          Clear
+                        </Button>
+                      </div>
                     </CardContent>
                   </Card>
                 ) : null}

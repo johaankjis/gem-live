@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
+import { formatUtcDateLabel } from "@/lib/client/media-storage"
 import { type ClothingItem, type Outfit } from "@/lib/data"
 import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 
@@ -73,7 +74,7 @@ export function OutfitsContent() {
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium truncate">{outfit.name}</p>
                         <p className="text-xs text-muted-foreground">
-                          Worn {new Date(outfit.lastWorn!).toLocaleDateString("en-US", {
+                          Worn {formatUtcDateLabel(outfit.lastWorn!, {
                             weekday: "long",
                             month: "short",
                             day: "numeric",

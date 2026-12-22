@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import Link from "next/link"
 import { useHydrated } from "@/hooks/use-hydrated"
 import { Search, CloudRain, Sun, Moon } from "lucide-react"
 import { useTheme } from "next-themes"
@@ -112,7 +112,9 @@ export function AppHeader() {
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-48">
                   <DropdownMenuItem disabled>{user.email ?? "Signed in"}</DropdownMenuItem>
-                  <DropdownMenuItem>Settings</DropdownMenuItem>
+                  <DropdownMenuItem asChild>
+                    <Link href="/settings">Settings</Link>
+                  </DropdownMenuItem>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem disabled={isSyncing} onClick={handleSignOut}>
                     {isSyncing ? "Syncing..." : "Sign out"}
