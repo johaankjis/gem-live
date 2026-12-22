@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server"
+import { z } from "zod"
 import type { ClothingItem } from "@/lib/data"
 import {
   generateOutfitRecommendations,
@@ -15,17 +16,17 @@ type RecommendationRequest = {
   limit?: number
 }
 
-type AIRecommendation = {
-  name: string
-  confidence: number
-  chips: string[]
-  reasoning: string
-  itemIds: string[]
-}
+const aiRecommendationSchema = z.object({
+  name: z.string().nullish(),
+  confidence: z.number().finite().nullish(),
+  chips: z.array(z.string()).nullish(),
+  reasoning: z.string().nullish(),
+  itemIds: z.array(z.string()),
+})
 
-type AIRecommendResponse = {
-  recommendations: AIRecommendation[]
-}
+const aiResponseSchema = z.object({
+  recommendations: z.array(z.unknown()),
+})
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value))
@@ -76,7 +77,7 @@ export async function POST(request: Request) {
       tags: item.tags,
     }))
 
-    const aiResponse = await callGeminiJson<AIRecommendResponse>({
+    const aiResponse = await callGeminiJson<unknown>({
       prompt: [
         "You are a practical wardrobe planner.",
         `Occasion: ${occasion}.`,
@@ -91,13 +92,16 @@ export async function POST(request: Request) {
       maxOutputTokens: 2000,
     })
 
-    const normalized = (aiResponse.recommendations ?? [])
-      .map((entry, idx) => {
-        const chosenItems = Array.isArray(entry.itemIds)
-          ? entry.itemIds.map((id) => index.get(id)).filter((item): item is ClothingItem => Boolean(item))
-          : []
+    const parsedResponse = aiResponseSchema.safeParse(aiResponse)
+    const normalized = (parsedResponse.data?.recommendations ?? [])
+      .map((value, idx) => {
+        const parsedEntry = aiRecommendationSchema.safeParse(value)
+        if (!parsedEntry.success) return null
 
-        if (chosenItems.length < 2) return null
+        const entry = parsedEntry.data
+        const chosenItems = entry.itemIds
+          .map((id) => index.get(id))
+          .filter((item): item is ClothingItem => Boolean(item))
 
         const top = chosenItems.find((item) => item.category === "Tops")
         const bottom = chosenItems.find((item) => item.category === "Bottoms")
@@ -108,12 +112,12 @@ export async function POST(request: Request) {
 
         const formatted: OutfitRecommendation = {
           id: `ai-${variation}-${idx}-${Date.now()}`,
-          name: `${entry.name ?? `AI ${occasion} Look ${idx + 1}`}`.trim(),
-          chips: Array.isArray(entry.chips)
-            ? entry.chips.map((chip) => `${chip}`.trim()).filter(Boolean).slice(0, 4)
+          name: (entry.name ?? `AI ${occasion} Look ${idx + 1}`).trim(),
+          chips: entry.chips
+            ? entry.chips.map((chip) => chip.trim()).filter(Boolean).slice(0, 4)
             : [occasion],
-          confidence: clamp(Number(entry.confidence ?? 75), 1, 99),
-          reasoning: `${entry.reasoning ?? "Balanced for weather and occasion."}`.trim(),
+          confidence: clamp(entry.confidence ?? 75, 1, 99),
+          reasoning: (entry.reasoning ?? "Balanced for weather and occasion.").trim(),
           items: [
             { type: "Top", item: top },
             { type: "Bottom", item: bottom },
