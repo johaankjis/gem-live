@@ -44,3 +44,31 @@ export const googleAuthProvider = new GoogleAuthProvider()
 googleAuthProvider.setCustomParameters({
   prompt: "select_account",
 })
+
+const SAFE_STORAGE_SEGMENT_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
+export function getCurrentFirebaseUser() {
+  return firebaseAuth?.currentUser ?? null
+}
+
+export async function getFirebaseIdToken(forceRefresh = false): Promise<string | null> {
+  const currentUser = getCurrentFirebaseUser()
+  if (!currentUser) return null
+
+  return currentUser.getIdToken(forceRefresh)
+}
+
+export function buildWardrobeSourceImagePath(uid: string, itemId: string): string {
+  const cleanUid = uid.trim()
+  const cleanItemId = itemId.trim()
+
+  if (!SAFE_STORAGE_SEGMENT_PATTERN.test(cleanUid)) {
+    throw new Error("A valid signed-in user ID is required to upload wardrobe images.")
+  }
+
+  if (!SAFE_STORAGE_SEGMENT_PATTERN.test(cleanItemId)) {
+    throw new Error("A valid item ID is required to upload wardrobe images.")
+  }
+
+  return `wardrobe-source-images/${cleanUid}/${cleanItemId}.jpg`
+}

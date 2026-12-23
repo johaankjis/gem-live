@@ -1,29 +1,18 @@
-import { NextResponse } from "next/server"
-import { callGeminiJson, parseDataUrl } from "@/lib/server/gemini"
+import { z } from "zod"
+import { callGeminiJson } from "@/lib/server/gemini"
+import { isRecord } from "@/lib/server/model-providers/shared"
+import { geminiConfigured, requireUser } from "@/lib/server/security/firebase"
+import { ApiError, failure, json, readBody } from "@/lib/server/security/http"
+import { analysisScore, analysisText, analysisTextList } from "@/lib/server/security/image-analysis"
+import { imageBodyLimit, imageSource, validateImage } from "@/lib/server/security/images"
+import { reserve } from "@/lib/server/security/usage"
 
-type ScanItem = {
-  name: string
-  category: "Tops" | "Bottoms" | "Shoes" | "Outerwear" | "Accessories"
-  color: string
-  material: string
-  warmth: number
-  formality: number
-  tags: string[]
-  confidence: number
-}
+const schema = z.object({
+  imageDataUrl: imageSource,
+}).strict()
 
-type ScanResponse = {
-  imageAccepted?: boolean
-  rejectionReason?: string
-  items: ScanItem[]
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, value))
-}
-
-function sanitizeCategory(input: string): ScanItem["category"] {
-  const normalized = input.trim().toLowerCase()
+function sanitizeCategory(input: string) {
+  const normalized = input.toLowerCase()
   if (["tops", "top", "shirt", "tee", "sweater", "hoodie"].includes(normalized)) return "Tops"
   if (["bottoms", "bottom", "pants", "jeans", "trousers", "shorts"].includes(normalized)) return "Bottoms"
   if (["shoes", "shoe", "sneakers", "boots", "loafers"].includes(normalized)) return "Shoes"
@@ -33,17 +22,12 @@ function sanitizeCategory(input: string): ScanItem["category"] {
 
 export async function POST(request: Request) {
   try {
-    const body = (await request.json()) as { imageDataUrl?: string }
-    if (!body.imageDataUrl) {
-      return NextResponse.json({ error: "imageDataUrl is required" }, { status: 400 })
-    }
+    const uid = await requireUser(request, geminiConfigured())
+    const body = await readBody(request, schema, imageBodyLimit)
+    const image = await validateImage(body.imageDataUrl)
+    await reserve(uid, "scan")
 
-    const image = parseDataUrl(body.imageDataUrl)
-    if (!image) {
-      return NextResponse.json({ error: "Invalid imageDataUrl format" }, { status: 400 })
-    }
-
-    const aiResponse = await callGeminiJson<ScanResponse>({
+    const aiResponse = await callGeminiJson<unknown>({
       prompt: [
         "You are a fashion inventory classifier.",
         "Only accept images that show clothing items by themselves, such as flat lays or hanger shots.",
@@ -58,33 +42,45 @@ export async function POST(request: Request) {
       maxOutputTokens: 1500,
     })
 
+    if (!isRecord(aiResponse)) throw new ApiError(502)
     if (aiResponse.imageAccepted === false) {
-      return NextResponse.json({
+      return json({
         imageAccepted: false,
         rejectionReason:
-          aiResponse.rejectionReason?.trim() ||
+          analysisText(aiResponse.rejectionReason) ||
           "Use a flat lay or hanger photo with the clothing item by itself.",
         items: [],
       })
     }
 
-    const sanitizedItems = (aiResponse.items ?? [])
-      .filter((item) => item?.name)
-      .map((item, idx) => ({
-        id: `detected-${Date.now()}-${idx}`,
-        name: item.name.trim(),
-        category: sanitizeCategory(item.category),
-        color: (item.color ?? "Unknown").trim(),
-        material: (item.material ?? "Unknown").trim(),
-        warmth: clamp(Number(item.warmth ?? 5), 1, 10),
-        formality: clamp(Number(item.formality ?? 5), 1, 10),
-        tags: Array.isArray(item.tags) ? item.tags.slice(0, 6).map((tag) => `${tag}`.trim()).filter(Boolean) : [],
-        confidence: clamp(Number(item.confidence ?? 65), 1, 100),
+    const { imageAccepted, items } = aiResponse
+    if ((imageAccepted !== undefined && imageAccepted !== true) || !Array.isArray(items)) {
+      throw new ApiError(502)
+    }
+
+    const sanitizedItems = []
+    for (const item of items) {
+      if (!isRecord(item)) continue
+      const name = analysisText(item.name)
+      const category = analysisText(item.category)
+      if (!name || !category) continue
+
+      sanitizedItems.push({
+        id: `detected-${Date.now()}-${sanitizedItems.length}`,
+        name,
+        category: sanitizeCategory(category),
+        color: analysisText(item.color) || "Unknown",
+        material: analysisText(item.material) || "Unknown",
+        warmth: analysisScore(item.warmth, 10, 5),
+        formality: analysisScore(item.formality, 10, 5),
+        tags: analysisTextList(item.tags, 6),
+        confidence: analysisScore(item.confidence, 100, 65),
         approved: true,
-      }))
-    return NextResponse.json({ imageAccepted: true, items: sanitizedItems })
+      })
+    }
+    if (items.length && !sanitizedItems.length) throw new ApiError(502)
+    return json({ imageAccepted: true, items: sanitizedItems })
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Failed to scan image"
-    return NextResponse.json({ error: message }, { status: 500 })
+    return failure(error)
   }
 }

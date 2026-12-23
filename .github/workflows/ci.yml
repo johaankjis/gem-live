@@ -1,0 +1,127 @@
+name: CI
+
+# Every job is credential-free: no secrets, no Firebase login and no calls to
+# Gemini, Tripo or Fal. See docs/phase-1-verification.md.
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+env:
+  NEXT_TELEMETRY_DISABLED: '1'
+
+jobs:
+  verify:
+    name: Typecheck, lint, unit tests and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build
+      - name: Credential-free production startup checks
+        run: |
+          node node_modules/next/dist/bin/next start --hostname 127.0.0.1 --port 3211 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+
+          origin=http://127.0.0.1:3211
+          curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-connrefused \
+            --max-time 10 --output /dev/null "$origin/"
+
+          expect() {
+            expected=$1
+            shift
+            actual=$(curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$@")
+            echo "$actual (expected $expected) ${*: -1}"
+            test "$actual" = "$expected"
+          }
+          json=(--header 'Content-Type: application/json' --data '{}')
+
+          # Local fallbacks answer signed-out callers.
+          expect 200 "${json[@]}" "$origin/api/recommend"
+          expect 200 "${json[@]}" "$origin/api/live"
+          # Privileged routes reject a missing identity.
+          for route in scan style-check gemini/live-token wardrobe/model body-scan/model body-scan/model/face-texture; do
+            expect 401 "${json[@]}" "$origin/api/$route"
+          done
+          for route in wardrobe/model body-scan/model; do
+            expect 401 "$origin/api/$route?taskId=ci-smoke"
+          done
+          # A token cannot be accepted while the integration is unconfigured.
+          expect 503 "${json[@]}" --header 'Authorization: Bearer ci-not-a-token' "$origin/api/scan"
+
+  rules:
+    name: Firebase emulator rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          java-package: jre
+      - run: pnpm install --frozen-lockfile
+      # Uses the local-only demo-gem-live project; no Firebase login.
+      - run: pnpm test:rules
+
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      # playwright.config.ts starts the dev server with integration keys blanked.
+      # An empty tests/browser suite fails this job on purpose.
+      - run: pnpm test:browser
+
+  accounts:
+    name: Account isolation tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+          java-package: jre
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      # Synthetic accounts against the local-only demo-gem-live Firestore emulator.
+      # An empty tests/account suite fails this job on purpose.
+      - run: pnpm test:accounts

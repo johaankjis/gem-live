@@ -1,28 +1,22 @@
-import {
-  getFileUrl,
-  getNestedRecord,
-  getNestedString,
-  isRecord,
-  normalizeTaskStatus,
-  type JsonRecord,
-} from "./shared"
-import type { HumanModelProvider } from "./types"
+import { getFileUrl, isRecord, normalizeTaskStatus, type JsonRecord } from "./shared"
+import type { HumanModelProvider, ModelTaskResult } from "./types"
+import { isTaskId, ProviderError, providerBaseUrl, requestJson, safeReason } from "./upstream"
 
-const FAL_QUEUE_BASE_URL = process.env.FAL_QUEUE_BASE_URL ?? "https://queue.fal.run"
-const FAL_HUMAN_MODEL_ID = process.env.FAL_HUMAN_MODEL_ID ?? "fal-ai/sam-3/3d-body"
+const DEFAULT_BASE_URL = "https://queue.fal.run"
+const DEFAULT_MODEL_ID = "fal-ai/sam-3/3d-body"
+// Submissions can carry up to two images as data URIs.
+const CREATE_TIMEOUT_MS = 60_000
+// Shared by every status and result request of one poll.
+const POLL_TIMEOUT_MS = 30_000
+// Results include body parameters for each detected person, and statuses include logs.
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
-class FalHttpError extends Error {
-  status: number
-
-  constructor(message: string, status: number) {
-    super(message)
-    this.name = "FalHttpError"
-    this.status = status
-  }
+function readFalApiKey() {
+  return process.env.FAL_API_KEY?.trim() || process.env.FAL_KEY?.trim()
 }
 
 function getFalApiKey() {
-  const apiKey = process.env.FAL_API_KEY ?? process.env.FAL_KEY
+  const apiKey = readFalApiKey()
   if (!apiKey) {
     throw new Error("Missing FAL_API_KEY")
   }
@@ -30,56 +24,33 @@ function getFalApiKey() {
   return apiKey
 }
 
-function getFalQueueBaseUrl() {
-  let url: URL
-
-  try {
-    url = new URL(FAL_QUEUE_BASE_URL)
-  } catch {
-    throw new Error("Invalid FAL_QUEUE_BASE_URL")
-  }
-
-  return url.toString().replace(/\/+$/, "")
+function getFalModelId() {
+  return (process.env.FAL_HUMAN_MODEL_ID || DEFAULT_MODEL_ID).replace(/^\/+|\/+$/g, "")
 }
 
-async function falFetch(path: string, init?: RequestInit) {
-  const response = await fetch(`${getFalQueueBaseUrl()}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Key ${getFalApiKey()}`,
-      ...(init?.headers ?? {}),
-    },
-    cache: "no-store",
+// Infrastructure errors have error_type. Model errors have a list of typed details.
+function falErrorReason(payload: JsonRecord) {
+  const detail: unknown = Array.isArray(payload.detail) ? payload.detail[0] : undefined
+  return payload.error_type ?? (isRecord(detail) ? detail.type : payload.type)
+}
+
+function falRequest(path: string, signal: AbortSignal, body?: unknown) {
+  return requestJson({
+    provider: "fal",
+    url: `${providerBaseUrl("FAL_QUEUE_BASE_URL", process.env.FAL_QUEUE_BASE_URL || DEFAULT_BASE_URL)}${path}`,
+    method: body === undefined ? "GET" : "POST",
+    headers: { Authorization: `Key ${getFalApiKey()}` },
+    body,
+    signal,
+    maxBytes: MAX_RESPONSE_BYTES,
+    errorReason: falErrorReason,
   })
-
-  const responseText = await response.text()
-  const parsed = responseText
-    ? (() => {
-        try {
-          return JSON.parse(responseText)
-        } catch {
-          return {}
-        }
-      })()
-    : {}
-  const payload = (isRecord(parsed) ? parsed : {}) as JsonRecord
-  if (!response.ok) {
-    const fallbackMessage = responseText.trim() ? responseText.trim() : `fal request failed with status ${response.status}`
-    const message =
-      getNestedString(payload, ["message", "detail"]) ??
-      getNestedString(payload, ["error"]) ??
-      fallbackMessage
-    throw new FalHttpError(message, response.status)
-  }
-
-  return payload
 }
 
 function getFalModelPollingPaths(taskId: string, suffix: "status" | "result") {
-  const normalizedModelId = FAL_HUMAN_MODEL_ID.replace(/^\/+|\/+$/g, "")
-  const modelSegments = normalizedModelId.split("/").filter(Boolean)
-  const primaryModelPath = `/${normalizedModelId}`
+  const modelId = getFalModelId()
+  const modelSegments = modelId.split("/").filter(Boolean)
+  const primaryModelPath = `/${modelId}`
   const fallbackModelPath =
     modelSegments.length > 2 ? `/${modelSegments.slice(0, modelSegments.length - 1).join("/")}` : undefined
 
@@ -89,44 +60,51 @@ function getFalModelPollingPaths(taskId: string, suffix: "status" | "result") {
     .map((path) => `${path}${endpoint}`)
 }
 
-async function falFetchWithMethodFallback(paths: string[], method: "GET") {
+// The queue answers 405 when a polling URL includes the model's endpoint path.
+async function falPoll(taskId: string, suffix: "status" | "result", signal: AbortSignal) {
   let lastError: unknown
 
-  for (const path of paths) {
+  for (const path of getFalModelPollingPaths(taskId, suffix)) {
     try {
-      return await falFetch(path, { method })
+      return await falRequest(path, signal)
     } catch (error) {
-      if (error instanceof FalHttpError && error.status === 405) {
-        lastError = error
-        continue
-      }
-
-      throw error
+      if (!(error instanceof ProviderError && error.status === 405)) throw error
+      lastError = error
     }
   }
 
-  throw lastError ?? new Error("fal request failed")
+  throw lastError
 }
 
-function parseFalResponse(taskId: string, payload: JsonRecord) {
-  const response = getNestedRecord(payload, ["response"]) ?? payload
-  const visualization = response.visualization
-  const meshes = Array.isArray(response.meshes) ? response.meshes : []
-  const metadata = response.metadata
-  const extraAssetUrls = meshes
-    .map((mesh) => getFileUrl(mesh))
-    .filter((url): url is string => Boolean(url))
+function failedTask(taskId: string, raw: JsonRecord, reason?: unknown): ModelTaskResult {
+  const code = safeReason(reason)
+  return {
+    provider: "fal",
+    taskId,
+    status: "failed",
+    error: `fal generation failed${code ? ` (${code})` : ""}`,
+    raw,
+  }
+}
+
+function parseFalResponse(taskId: string, payload: JsonRecord): ModelTaskResult {
+  const response = isRecord(payload.response) ? payload.response : payload
+  // fal returns a null GLB when the export fails, even though the job completed.
+  const modelUrl = getFileUrl(response.model_glb)
+  if (!modelUrl) return { ...failedTask(taskId, payload), error: "fal finished without a usable model" }
+
+  const visualizationUrl = getFileUrl(response.visualization)
+  const meshes: unknown[] = Array.isArray(response.meshes) ? response.meshes : []
 
   return {
-    provider: "fal" as const,
+    provider: "fal",
     taskId,
-    // Reaching the result endpoint means the Fal job already completed successfully.
     status: "ready",
-    modelUrl: getFileUrl(response.model_glb) ?? getNestedString(response, ["model_glb"]),
-    thumbnailUrl: getFileUrl(visualization),
-    previewUrl: getFileUrl(visualization),
-    metadata: isRecord(metadata) ? metadata : undefined,
-    extraAssetUrls,
+    modelUrl,
+    thumbnailUrl: visualizationUrl,
+    previewUrl: visualizationUrl,
+    metadata: isRecord(response.metadata) ? response.metadata : undefined,
+    extraAssetUrls: meshes.map(getFileUrl).filter((url): url is string => Boolean(url)),
     raw: payload,
   }
 }
@@ -134,47 +112,51 @@ function parseFalResponse(taskId: string, payload: JsonRecord) {
 export const falHumanProvider: HumanModelProvider = {
   provider: "fal",
   isConfigured() {
-    return Boolean(process.env.FAL_API_KEY ?? process.env.FAL_KEY)
+    return Boolean(readFalApiKey())
   },
   async createTask(input) {
-    const payload = await falFetch(`/${FAL_HUMAN_MODEL_ID}`, {
-      method: "POST",
-      body: JSON.stringify({
-        image_url: input.imageUrl,
-        mask_url: input.maskUrl,
-        export_meshes: input.exportMeshes ?? true,
-        include_3d_keypoints: input.include3dKeypoints ?? true,
-      }),
+    const payload = await falRequest(`/${getFalModelId()}`, AbortSignal.timeout(CREATE_TIMEOUT_MS), {
+      image_url: input.imageUrl,
+      mask_url: input.maskUrl,
+      export_meshes: input.exportMeshes ?? true,
+      include_3d_keypoints: input.include3dKeypoints ?? true,
     })
 
-    const taskId = getNestedString(payload, ["request_id"])
-    if (!taskId) {
-      throw new Error("fal response did not include a request id")
-    }
+    const taskId = payload.request_id
+    if (!isTaskId(taskId)) throw new ProviderError("fal", "malformed")
 
     return {
       provider: "fal",
       taskId,
-      status: normalizeTaskStatus(getNestedString(payload, ["status"])),
+      status: normalizeTaskStatus(typeof payload.status === "string" ? payload.status : undefined),
       raw: payload,
     }
   },
   async getTask(taskId) {
-    const statusPayload = await falFetchWithMethodFallback(getFalModelPollingPaths(taskId, "status"), "GET")
+    if (!isTaskId(taskId)) throw new Error("Invalid fal task ID")
+    const signal = AbortSignal.timeout(POLL_TIMEOUT_MS)
+    const payload = await falPoll(taskId, "status", signal)
 
-    const status = normalizeTaskStatus(getNestedString(statusPayload, ["status"]))
-    if (status !== "ready") {
-      return {
-        provider: "fal",
-        taskId,
-        status,
-        error: getNestedString(statusPayload, ["message", "detail", "error"]),
-        raw: statusPayload,
-      }
+    // Without a status the client would poll a broken response as if it were running.
+    if (typeof payload.status !== "string" || !payload.status.trim() ||
+        (payload.request_id !== undefined && payload.request_id !== taskId)) {
+      throw new ProviderError("fal", "malformed")
     }
 
-    const resultPayload = await falFetchWithMethodFallback(getFalModelPollingPaths(taskId, "result"), "GET")
+    // Failed jobs are also COMPLETED, with an error next to the status.
+    const status = normalizeTaskStatus(payload.status)
+    if (status === "failed" || (status === "ready" && (payload.error || payload.error_type))) {
+      return failedTask(taskId, payload, payload.error_type)
+    }
+    if (status !== "ready") return { provider: "fal", taskId, status, raw: payload }
 
-    return parseFalResponse(taskId, resultPayload)
+    try {
+      return parseFalResponse(taskId, await falPoll(taskId, "result", signal))
+    } catch (error) {
+      // The model refused this input, for example because no person was found.
+      // The job is over, so report that instead of a failed poll.
+      if (error instanceof ProviderError && error.status === 422) return failedTask(taskId, payload, error.reason)
+      throw error
+    }
   },
 }

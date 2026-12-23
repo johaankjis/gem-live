@@ -1,0 +1,43 @@
+rules_version = '2';
+
+// Browser clients may use exactly one document: users/{uid}/private/closetState.
+// Provider task ownership and quota records are written by the Admin SDK, which
+// bypasses these rules, so they need no allow statement here.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function closetFields() {
+      return ['items', 'outfits', 'updatedAt'];
+    }
+
+    // Requires every closet field on the resulting document, with its type.
+    function hasClosetShape(data) {
+      return data.keys().hasAll(closetFields())
+        && data.items is list
+        && data.outfits is list
+        && data.updatedAt is string
+        && data.updatedAt.size() <= 64;
+    }
+
+    match /users/{uid}/private/closetState {
+      allow get, delete: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && hasClosetShape(request.resource.data)
+        && request.resource.data.keys().hasOnly(closetFields());
+
+      // Only changed fields are limited, so a stored document that already has
+      // an unrelated legacy field can still be saved with that field untouched.
+      allow update: if isOwner(uid)
+        && hasClosetShape(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(closetFields());
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

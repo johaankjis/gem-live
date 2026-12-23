@@ -1,4 +1,5 @@
 import sharp from "sharp"
+import { downloadApprovedBuffer } from "@/lib/server/asset-policy"
 import { parseDataUrl } from "@/lib/server/gemini"
 import {
   buildFaceWarpPointSet,
@@ -103,15 +104,6 @@ function align4(value: number) {
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
     throw new Error(message)
-  }
-}
-
-function isHttpUrl(value: string) {
-  try {
-    const url = new URL(value)
-    return url.protocol === "http:" || url.protocol === "https:"
-  } catch {
-    return false
   }
 }
 
@@ -836,18 +828,9 @@ async function createFaceTexturePng(faceImageDataUrl: string, options?: { prewar
 }
 
 async function downloadModelBuffer(modelUrl: string) {
-  assert(isHttpUrl(modelUrl), "modelUrl must be a public http(s) URL")
-
-  const response = await fetch(modelUrl, {
-    cache: "no-store",
-  })
-
-  if (!response.ok) {
-    throw new Error(`Failed to download body model (${response.status})`)
-  }
-
-  const arrayBuffer = await response.arrayBuffer()
-  return Buffer.from(arrayBuffer)
+  // Owner authorization and task resolution happen in the calling route; this
+  // seam only applies the shared approved-host/size/time download policy.
+  return downloadApprovedBuffer(modelUrl)
 }
 
 function appendChunk(

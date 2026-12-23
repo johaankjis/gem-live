@@ -1,13 +1,19 @@
 import { GoogleGenAI } from "@google/genai"
-import { NextResponse } from "next/server"
+import { z } from "zod"
+import { geminiConfigured, requireUser } from "@/lib/server/security/firebase"
+import { failure, json, readBody } from "@/lib/server/security/http"
+import { reserve } from "@/lib/server/security/usage"
 import { getGeminiApiKey } from "@/lib/server/gemini"
 
 function createExpiry(minutesFromNow: number) {
   return new Date(Date.now() + minutesFromNow * 60 * 1000).toISOString()
 }
 
-export async function POST() {
+export async function POST(request: Request) {
   try {
+    const uid = await requireUser(request, geminiConfigured())
+    await readBody(request, z.object({}).strict(), 1024, true)
+    await reserve(uid, "token")
     const ai = new GoogleGenAI({
       apiKey: getGeminiApiKey(),
       httpOptions: { apiVersion: "v1alpha" },
@@ -25,13 +31,8 @@ export async function POST() {
       throw new Error("Gemini did not return an ephemeral token.")
     }
 
-    return NextResponse.json({
-      token: token.name,
-    })
+    return json({ token: token.name })
   } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Failed to create Gemini Live token."
-
-    return NextResponse.json({ error: message }, { status: 500 })
+    return failure(error)
   }
 }

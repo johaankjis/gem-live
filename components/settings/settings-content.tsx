@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Download, User, Palette, Thermometer } from "lucide-react"
+import { Download, Shield, Trash2, User, Palette, Thermometer } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
@@ -32,7 +32,19 @@ const colorPreferences = [
 ]
 
 export function SettingsContent() {
-  const { user, authReady, isSyncing, signInWithGoogle, signOut, isFirebaseConfigured } = useClosetCopilot()
+  const {
+    user,
+    authReady,
+    isSyncing,
+    items,
+    outfits,
+    liveCaptures,
+    signInWithGoogle,
+    signOut,
+    isFirebaseConfigured,
+    clearAllCapturedMedia,
+    clearLocalClosetState,
+  } = useClosetCopilot()
   const [selectedColors, setSelectedColors] = useState(["Black", "Navy", "White"])
   const [tempUnit, setTempUnit] = useState("fahrenheit")
   const [fitPreference, setFitPreference] = useState([5])
@@ -43,7 +55,7 @@ export function SettingsContent() {
       await signInWithGoogle()
       toast({
         title: "Signed in",
-        description: "Your wardrobe now syncs with Firestore.",
+        description: "Connected to your Firebase account.",
       })
     } catch (error) {
       toast({
@@ -66,6 +78,55 @@ export function SettingsContent() {
         description: error instanceof Error ? error.message : "Could not sign out.",
       })
     }
+  }
+
+  const handleExportData = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      mode: user ? "firebase-synced" : "local",
+      preferences: {
+        selectedColors,
+        tempUnit,
+        fitPreference: fitPreference[0],
+        formalityDefault: formalityDefault[0],
+      },
+      items,
+      outfits,
+      queuedLiveCaptureCount: liveCaptures.length,
+    }
+
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement("a")
+    link.href = url
+    link.download = "closet-copilot-export.json"
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+
+    toast({
+      title: "Export ready",
+      description: `Downloaded ${items.length} wardrobe items and ${outfits.length} outfits.`,
+    })
+  }
+
+  const handleClearCapturedMedia = () => {
+    clearAllCapturedMedia()
+    toast({
+      title: "Captured media cleared",
+      description: user
+        ? "Cleared this account’s and signed-out live captures, body-scan photos, and scan tasks from this browser."
+        : "Cleared signed-out live captures, body-scan photos, and scan tasks from this browser.",
+    })
+  }
+
+  const handleClearLocalWardrobe = async () => {
+    const cleared = await clearLocalClosetState()
+    toast({
+      title: cleared ? "Local wardrobe cleared" : "Could not clear local wardrobe",
+      description: cleared ? "Removed locally saved closet items and outfits from this browser." : undefined,
+    })
   }
 
   const toggleColor = (color: string) => {
@@ -101,7 +162,7 @@ export function SettingsContent() {
               <p className="font-medium">{user?.displayName ?? "Guest User"}</p>
               <p className="text-sm text-muted-foreground">{user?.email ?? "Not signed in"}</p>
               <Badge variant="secondary" className="mt-1 text-[10px]">
-                {user ? "Firebase Synced" : "Local Mode"}
+                {user ? "Firebase Account" : "Local Mode"}
               </Badge>
             </div>
           </div>
@@ -274,15 +335,54 @@ export function SettingsContent() {
       {/* Data */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Data & Privacy</CardTitle>
+          <CardTitle className="text-base flex items-center gap-2">
+            <Shield className="size-4" />
+            Data & Privacy
+          </CardTitle>
+          <CardDescription>
+            How your wardrobe, photos, and camera captures are stored and cleared
+          </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-3">
-          <Button variant="outline" className="gap-1.5">
-            <Download className="size-3.5" />
-            Export My Data
-          </Button>
+        <CardContent className="space-y-4">
+          <div className="rounded-lg bg-secondary/40 p-3 text-xs leading-5 text-muted-foreground space-y-1.5">
+            <p>
+              <span className="font-medium text-foreground">Browser storage:</span> Queued live camera frames
+              ({liveCaptures.length} queued), body-scan photos, and scan tasks are kept separately for each account
+              and for signed-out use.
+            </p>
+            <p>
+              <span className="font-medium text-foreground">Cloud sync &amp; AI features:</span> When signed in, closet
+              state syncs privately to your account, garment source photos upload as JPEG under your user ID, and
+              authenticated AI requests (recommendations, style check, 3D generation, face bake, and Gemini Live) send
+              only the active request media.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" variant="outline" className="gap-1.5" onClick={handleExportData}>
+              <Download className="size-3.5" />
+              Export My Data
+            </Button>
+            <Button type="button" variant="outline" className="gap-1.5" onClick={handleClearCapturedMedia} disabled={!authReady}>
+              <Trash2 className="size-3.5" />
+              Clear Captured Media
+            </Button>
+            {!user ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="gap-1.5 text-destructive hover:text-destructive"
+                onClick={handleClearLocalWardrobe}
+              >
+                <Trash2 className="size-3.5" />
+                Clear Local Wardrobe
+              </Button>
+            ) : null}
+          </div>
+
           <p className="text-xs text-muted-foreground">
-            Download all your closet data, outfits, and preferences as a JSON file.
+            Export downloads your closet items, outfits, and preferences as JSON. Clear Captured Media removes live
+            captures, body-scan photos, and scan tasks {user ? "for this account and signed-out use" : "for signed-out use"}.
           </p>
         </CardContent>
       </Card>

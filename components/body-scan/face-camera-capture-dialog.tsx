@@ -91,6 +91,7 @@ export function FaceCameraCaptureDialog({
     if (!open) {
       stopMediaStream(streamRef.current)
       streamRef.current = null
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Closing the dialog stops the stream and clears the same capture session.
       setPreviewDataUrl(null)
       setErrorMessage(null)
       setIsStartingCamera(false)
@@ -186,8 +187,8 @@ export function FaceCameraCaptureDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="overflow-hidden p-0 sm:max-w-xl">
-        <div className="border-b px-6 py-5">
+      <DialogContent className="flex max-h-[90vh] flex-col overflow-hidden p-0 sm:max-w-xl">
+        <div className="shrink-0 border-b px-6 py-4">
           <DialogHeader className="text-left">
             <DialogTitle>Capture Face</DialogTitle>
             <DialogDescription>
@@ -196,8 +197,8 @@ export function FaceCameraCaptureDialog({
           </DialogHeader>
         </div>
 
-        <div className="space-y-4 px-6 pb-6">
-          <div className="overflow-hidden rounded-3xl border bg-black">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+          <div className="mx-auto w-full max-w-[280px] overflow-hidden rounded-3xl border bg-black sm:max-w-[320px]">
             {previewDataUrl ? (
               <div className="relative aspect-[4/5]">
                 <img src={previewDataUrl} alt="Captured face preview" className="h-full w-full object-cover" />
@@ -237,37 +238,37 @@ export function FaceCameraCaptureDialog({
           <div className="rounded-2xl bg-secondary/35 px-4 py-3 text-sm text-muted-foreground">
             A live camera shot usually gives the face bake cleaner skin and pose alignment than a cropped passport photo.
           </div>
-
-          <DialogFooter>
-            {previewDataUrl ? (
-              <>
-                <Button type="button" variant="outline" className="gap-1.5" onClick={() => setPreviewDataUrl(null)}>
-                  <RotateCcw className="size-3.5" />
-                  Retake
-                </Button>
-                <Button type="button" className="gap-1.5" onClick={handleUseCapture}>
-                  <Camera className="size-3.5" />
-                  Use This Capture
-                </Button>
-              </>
-            ) : (
-              <>
-                <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  className="gap-1.5"
-                  onClick={handleCapturePreview}
-                  disabled={isStartingCamera || isCapturing || Boolean(errorMessage)}
-                >
-                  {isCapturing ? <Loader2 className="size-3.5 animate-spin" /> : <Camera className="size-3.5" />}
-                  Capture Face
-                </Button>
-              </>
-            )}
-          </DialogFooter>
         </div>
+
+        <DialogFooter className="shrink-0 border-t px-6 py-4">
+          {previewDataUrl ? (
+            <>
+              <Button type="button" variant="outline" className="gap-1.5" onClick={() => setPreviewDataUrl(null)}>
+                <RotateCcw className="size-3.5" />
+                Retake
+              </Button>
+              <Button type="button" className="gap-1.5" onClick={handleUseCapture}>
+                <Camera className="size-3.5" />
+                Use This Capture
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                className="gap-1.5"
+                onClick={handleCapturePreview}
+                disabled={isStartingCamera || isCapturing || Boolean(errorMessage)}
+              >
+                {isCapturing ? <Loader2 className="size-3.5 animate-spin" /> : <Camera className="size-3.5" />}
+                Capture Face
+              </Button>
+            </>
+          )}
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   )

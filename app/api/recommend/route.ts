@@ -1,4 +1,8 @@
-import { NextResponse } from "next/server"
+import { optionalGeminiUser } from "@/lib/server/security/firebase"
+import { failure, json, MiB, readBody } from "@/lib/server/security/http"
+import { recommendationSchema } from "@/lib/server/security/inventory"
+import { reserve } from "@/lib/server/security/usage"
+import { z } from "zod"
 import type { ClothingItem } from "@/lib/data"
 import {
   generateOutfitRecommendations,
@@ -7,46 +11,28 @@ import {
 } from "@/lib/wardrobe-intelligence"
 import { callGeminiJson } from "@/lib/server/gemini"
 
-type RecommendationRequest = {
-  items?: ClothingItem[]
-  occasion?: string
-  weather?: WeatherSnapshot
-  variation?: number
-  limit?: number
-}
+const aiRecommendationSchema = z.object({
+  name: z.string().nullish(),
+  confidence: z.number().finite().nullish(),
+  chips: z.array(z.string()).nullish(),
+  reasoning: z.string().nullish(),
+  itemIds: z.array(z.string()),
+})
 
-type AIRecommendation = {
-  name: string
-  confidence: number
-  chips: string[]
-  reasoning: string
-  itemIds: string[]
-}
-
-type AIRecommendResponse = {
-  recommendations: AIRecommendation[]
-}
+const aiResponseSchema = z.object({
+  recommendations: z.array(z.unknown()),
+})
 
 function clamp(value: number, min: number, max: number) {
   return Math.max(min, Math.min(max, value))
 }
 
-function fallbackRecommendations(params: Required<Pick<RecommendationRequest, "items" | "occasion" | "weather" | "variation" | "limit">>): OutfitRecommendation[] {
-  return generateOutfitRecommendations({
-    items: params.items,
-    occasion: params.occasion,
-    weather: params.weather,
-    variation: params.variation,
-    limit: params.limit,
-  })
-}
-
 export async function POST(request: Request) {
-  let body: RecommendationRequest
+  let body
   try {
-    body = (await request.json()) as RecommendationRequest
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+    body = await readBody(request, recommendationSchema, 4 * MiB)
+  } catch (error) {
+    return failure(error)
   }
   const items = body.items ?? []
   const occasion = body.occasion ?? "Casual"
@@ -56,15 +42,22 @@ export async function POST(request: Request) {
     condition: "Clear",
     windMph: 5,
   }
-  const variation = Number.isFinite(body.variation) ? Number(body.variation) : 0
-  const limit = Number.isFinite(body.limit) ? clamp(Number(body.limit), 1, 5) : 3
+  const variation = body.variation ?? 0
+  const limit = body.limit ?? 3
 
-  if (!Array.isArray(items) || items.length === 0) {
-    return NextResponse.json({ recommendations: [] })
+  if (!items.length) return json({ recommendations: [] })
+
+  const fallback = () => generateOutfitRecommendations({ items, occasion, weather, variation, limit })
+  try {
+    const uid = await optionalGeminiUser(request)
+    if (!uid) return json({ recommendations: fallback() })
+    await reserve(uid, "recommend")
+  } catch (error) {
+    return failure(error)
   }
 
   try {
-    const index = new Map(items.map((item) => [item.id, item]))
+    const index = new Map<string, ClothingItem>(items.map((item) => [item.id, item]))
     const compactItems = items.map((item) => ({
       id: item.id,
       name: item.name,
@@ -76,7 +69,7 @@ export async function POST(request: Request) {
       tags: item.tags,
     }))
 
-    const aiResponse = await callGeminiJson<AIRecommendResponse>({
+    const aiResponse = await callGeminiJson<unknown>({
       prompt: [
         "You are a practical wardrobe planner.",
         `Occasion: ${occasion}.`,
@@ -91,13 +84,16 @@ export async function POST(request: Request) {
       maxOutputTokens: 2000,
     })
 
-    const normalized = (aiResponse.recommendations ?? [])
-      .map((entry, idx) => {
-        const chosenItems = Array.isArray(entry.itemIds)
-          ? entry.itemIds.map((id) => index.get(id)).filter((item): item is ClothingItem => Boolean(item))
-          : []
+    const parsedResponse = aiResponseSchema.safeParse(aiResponse)
+    const normalized = (parsedResponse.data?.recommendations ?? [])
+      .map((value, idx) => {
+        const parsedEntry = aiRecommendationSchema.safeParse(value)
+        if (!parsedEntry.success) return null
 
-        if (chosenItems.length < 2) return null
+        const entry = parsedEntry.data
+        const chosenItems = entry.itemIds
+          .map((id) => index.get(id))
+          .filter((item): item is ClothingItem => Boolean(item))
 
         const top = chosenItems.find((item) => item.category === "Tops")
         const bottom = chosenItems.find((item) => item.category === "Bottoms")
@@ -108,12 +104,12 @@ export async function POST(request: Request) {
 
         const formatted: OutfitRecommendation = {
           id: `ai-${variation}-${idx}-${Date.now()}`,
-          name: `${entry.name ?? `AI ${occasion} Look ${idx + 1}`}`.trim(),
-          chips: Array.isArray(entry.chips)
-            ? entry.chips.map((chip) => `${chip}`.trim()).filter(Boolean).slice(0, 4)
+          name: (entry.name ?? `AI ${occasion} Look ${idx + 1}`).trim(),
+          chips: entry.chips
+            ? entry.chips.map((chip) => chip.trim()).filter(Boolean).slice(0, 4)
             : [occasion],
-          confidence: clamp(Number(entry.confidence ?? 75), 1, 99),
-          reasoning: `${entry.reasoning ?? "Balanced for weather and occasion."}`.trim(),
+          confidence: clamp(entry.confidence ?? 75, 1, 99),
+          reasoning: (entry.reasoning ?? "Balanced for weather and occasion.").trim(),
           items: [
             { type: "Top", item: top },
             { type: "Bottom", item: bottom },
@@ -134,12 +130,12 @@ export async function POST(request: Request) {
     const recommendations =
       normalized.length > 0
         ? normalized
-        : fallbackRecommendations({ items, occasion, weather, variation, limit })
+        : fallback()
 
-    return NextResponse.json({ recommendations })
+    return json({ recommendations })
   } catch {
-    return NextResponse.json({
-      recommendations: fallbackRecommendations({ items, occasion, weather, variation, limit }),
+    return json({
+      recommendations: fallback(),
     })
   }
 }

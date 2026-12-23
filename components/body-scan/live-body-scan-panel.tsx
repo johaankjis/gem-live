@@ -8,12 +8,25 @@ import {
   ImagePlus,
   Loader2,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Upload,
 } from "lucide-react"
 import { FaceCameraCaptureDialog, type FaceCameraCaptureValue } from "@/components/body-scan/face-camera-capture-dialog"
 import { NativeModelViewer } from "@/components/closet/native-model-viewer"
+import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
+import { authenticatedFetch, parseProviderApiError, readJsonSafe } from "@/lib/client/api-auth"
+import { fetchModelTask, mergeBodyScanTask, type BodyScanTask } from "@/lib/client/model-task"
 import { requestFaceBakedBodyModel } from "@/lib/client/body-model-face-bake"
+import {
+  LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY,
+  LIVE_BODY_SCAN_TASK_STORAGE_KEY,
+  mediaStorageKey,
+  safeGetStorageItem,
+  safeRemoveStorageItem,
+  safeSetStorageItem,
+  validateImageFileForUpload,
+} from "@/lib/client/media-storage"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -43,26 +56,9 @@ type BodyScanTaskPayload = {
   provider?: "fal"
   taskId?: string
   status?: string
-  modelUrl?: string
-  thumbnailUrl?: string
-  previewUrl?: string
-  metadata?: unknown
-  extraAssetUrls?: string[]
 }
 
-type BodyScanTaskStatus = "idle" | "queued" | "processing" | "ready" | "failed"
-
-type BodyScanTask = {
-  provider?: "fal"
-  taskId: string
-  status: BodyScanTaskStatus
-  modelUrl?: string
-  thumbnailUrl?: string
-  previewUrl?: string
-  metadata?: unknown
-  extraAssetUrls?: string[]
-  error?: string
-}
+type BodyScanTaskStatus = BodyScanTask["status"]
 
 type FaceBakeState = {
   status: "idle" | "processing" | "ready" | "failed"
@@ -74,9 +70,7 @@ type FaceBakeState = {
 const POLL_INTERVAL_MS = 4000
 const MAX_AUTO_POLL_DURATION_MINUTES = 12
 const POLL_LIMIT = Math.ceil((MAX_AUTO_POLL_DURATION_MINUTES * 60_000) / POLL_INTERVAL_MS)
-const CAPTURE_STORAGE_KEY = "live-body-scan:capture-assets"
-const TASK_STORAGE_KEY = "live-body-scan:task"
-const FACE_BAKE_VERSION = "v2"
+const FACE_BAKE_VERSION = "v3"
 
 function revokeObjectUrl(url?: string) {
   if (url?.startsWith("blob:")) {
@@ -294,6 +288,9 @@ export function LiveBodyScanPanel({
   isLive: boolean
   captureLiveImage: (view: CaptureView) => Promise<string>
 }) {
+  const { user, authReady, isIdentityCurrent, isSyncing, isFirebaseConfigured, signInWithGoogle } = useClosetCopilot()
+  const captureStorageKey = mediaStorageKey(LIVE_BODY_SCAN_CAPTURE_STORAGE_KEY, user?.uid ?? null)
+  const taskStorageKey = mediaStorageKey(LIVE_BODY_SCAN_TASK_STORAGE_KEY, user?.uid ?? null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const lastFaceBakeKeyRef = useRef<string | null>(null)
   const [pendingUploadSlot, setPendingUploadSlot] = useState<UploadSlot>("front")
@@ -312,22 +309,24 @@ export function LiveBodyScanPanel({
   const captureCount = Number(Boolean(captures.front)) + Number(Boolean(captures.side))
   const captureProgress = (captureCount / 2) * 100
   const isTaskActive = task?.status === "queued" || task?.status === "processing"
-  const isBusy = isUploading || isCapturingLive || isSubmitting || isTaskActive
+  const isBusy = isUploading || isCapturingLive || isSubmitting || (isTaskActive && Boolean(user))
   const generationPreviewAsset = captures.render ?? captures.front
   const generationSourceLabel = captures.render ? "Render photo" : "Front reference"
   const faceBakeFaceDataUrl = captures.face?.dataUrl ?? null
   const faceBakeTaskId = task?.status === "ready" ? task.taskId : null
-  const faceBakeModelUrl = task?.status === "ready" ? task.modelUrl ?? null : null
-  const faceBakeMetadataKey = task?.metadata ? JSON.stringify(task.metadata) : ""
+  const faceBakeMetadata = task?.metadata
+  const faceBakeMetadataKey = faceBakeMetadata ? JSON.stringify(faceBakeMetadata) : ""
   const faceBakeRequestKey =
-    faceBakeTaskId && faceBakeModelUrl && faceBakeFaceDataUrl
-      ? `${FACE_BAKE_VERSION}:${faceBakeTaskId}:${faceBakeModelUrl}:${faceBakeFaceDataUrl}:${faceBakeMetadataKey}`
+    user && faceBakeTaskId && faceBakeFaceDataUrl
+      ? `${FACE_BAKE_VERSION}:${user.uid}:${faceBakeTaskId}:${faceBakeFaceDataUrl}:${faceBakeMetadataKey}`
       : null
   const resolvedModelUrl = faceBake.status === "ready" && faceBake.modelUrl ? faceBake.modelUrl : task?.modelUrl
 
   useEffect(() => {
+    if (!authReady || !isIdentityCurrent()) return
+
     try {
-      const raw = window.localStorage.getItem(CAPTURE_STORAGE_KEY)
+      const raw = safeGetStorageItem(captureStorageKey)
       if (!raw) {
         setIsCaptureHydrated(true)
         return
@@ -348,27 +347,35 @@ export function LiveBodyScanPanel({
 
       setCaptures(nextCaptures)
     } catch {
-      window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
+      safeRemoveStorageItem(captureStorageKey)
     } finally {
       setIsCaptureHydrated(true)
     }
-  }, [])
+  }, [authReady, isIdentityCurrent, captureStorageKey])
 
   useEffect(() => {
-    if (!isCaptureHydrated) return
+    if (!isCaptureHydrated || !isIdentityCurrent()) return
 
     const hasCaptures = Boolean(captures.front || captures.side || captures.render || captures.face)
     if (!hasCaptures) {
-      window.localStorage.removeItem(CAPTURE_STORAGE_KEY)
+      safeRemoveStorageItem(captureStorageKey)
       return
     }
 
-    window.localStorage.setItem(CAPTURE_STORAGE_KEY, JSON.stringify(captures))
-  }, [captures, isCaptureHydrated])
+    const result = safeSetStorageItem(captureStorageKey, JSON.stringify(captures))
+    if (!result.ok && result.quotaExceeded) {
+      toast({
+        title: "Browser storage full",
+        description: "Live body scan photos could not be persisted locally. Clear older media in Settings to free space.",
+      })
+    }
+  }, [captureStorageKey, captures, isCaptureHydrated, isIdentityCurrent])
 
   useEffect(() => {
+    if (!authReady || !isIdentityCurrent()) return
+
     try {
-      const raw = window.localStorage.getItem(TASK_STORAGE_KEY)
+      const raw = safeGetStorageItem(taskStorageKey)
       if (!raw) {
         setIsTaskHydrated(true)
         return
@@ -376,7 +383,7 @@ export function LiveBodyScanPanel({
 
       const parsed = JSON.parse(raw) as BodyScanTask
       if (!parsed?.taskId || typeof parsed.taskId !== "string") {
-        window.localStorage.removeItem(TASK_STORAGE_KEY)
+        safeRemoveStorageItem(taskStorageKey)
         setIsTaskHydrated(true)
         return
       }
@@ -384,25 +391,26 @@ export function LiveBodyScanPanel({
       setTask(parsed)
       setPollAttempt(0)
     } catch {
-      window.localStorage.removeItem(TASK_STORAGE_KEY)
+      safeRemoveStorageItem(taskStorageKey)
     } finally {
       setIsTaskHydrated(true)
     }
-  }, [])
+  }, [authReady, isIdentityCurrent, taskStorageKey])
 
   useEffect(() => {
-    if (!isTaskHydrated) return
+    if (!isTaskHydrated || !isIdentityCurrent()) return
 
     if (!task || task.taskId.startsWith("failed-")) {
-      window.localStorage.removeItem(TASK_STORAGE_KEY)
+      safeRemoveStorageItem(taskStorageKey)
       return
     }
 
-    window.localStorage.setItem(TASK_STORAGE_KEY, JSON.stringify(task))
-  }, [isTaskHydrated, task])
+    safeSetStorageItem(taskStorageKey, JSON.stringify(task))
+  }, [isIdentityCurrent, isTaskHydrated, task, taskStorageKey])
 
   useEffect(() => {
-    if (!task?.taskId || !isTaskActive) return
+    const taskId = task?.taskId
+    if (!taskId || !isTaskActive || !user || !isIdentityCurrent()) return
 
     if (pollAttempt >= POLL_LIMIT) {
       setTask((current) =>
@@ -417,35 +425,16 @@ export function LiveBodyScanPanel({
       return
     }
 
+    const controller = new AbortController()
     const timeoutId = window.setTimeout(async () => {
+      if (!isIdentityCurrent()) return
+
       try {
-        const response = await fetch(`/api/body-scan/model?taskId=${encodeURIComponent(task.taskId)}`, {
-          cache: "no-store",
-        })
-        const payload = (await response.json()) as BodyScanTaskPayload
+        const result = await fetchModelTask("fal", taskId, controller.signal)
+        if (controller.signal.aborted || !isIdentityCurrent()) return
+        setTask((current) => mergeBodyScanTask(current, taskId, result))
 
-        if (!response.ok) {
-          throw new Error(payload.error ?? "Could not refresh the body scan status.")
-        }
-
-        const nextStatus = normalizeTaskStatus(payload.status)
-        setTask((current) =>
-          current
-            ? {
-                ...current,
-                provider: payload.provider ?? current.provider,
-                status: nextStatus,
-                modelUrl: payload.modelUrl,
-                thumbnailUrl: payload.thumbnailUrl,
-                previewUrl: payload.previewUrl,
-                metadata: payload.metadata,
-                extraAssetUrls: payload.extraAssetUrls,
-                error: payload.error,
-              }
-            : current
-        )
-
-        if (nextStatus === "ready") {
+        if (result.status === "ready") {
           toast({
             title: "3D avatar ready",
             description: "Your generated 3D body render is available below.",
@@ -453,26 +442,25 @@ export function LiveBodyScanPanel({
           return
         }
 
-        if (nextStatus === "failed") {
+        if (result.status === "failed") {
           return
         }
 
         setPollAttempt((current) => current + 1)
       } catch (error) {
-        setTask((current) =>
-          current
-            ? {
-                ...current,
-                status: "failed",
-                error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
-              }
-            : current
-        )
+        if (controller.signal.aborted || !isIdentityCurrent()) return
+        setTask((current) => mergeBodyScanTask(current, taskId, {
+          status: "failed",
+          error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
+        }))
       }
     }, POLL_INTERVAL_MS)
 
-    return () => window.clearTimeout(timeoutId)
-  }, [isTaskActive, pollAttempt, task?.taskId])
+    return () => {
+      window.clearTimeout(timeoutId)
+      controller.abort()
+    }
+  }, [isIdentityCurrent, isTaskActive, pollAttempt, task?.taskId, user])
 
   useEffect(() => {
     return () => {
@@ -481,7 +469,9 @@ export function LiveBodyScanPanel({
   }, [faceBake.modelUrl])
 
   useEffect(() => {
-    if (!faceBakeRequestKey || !faceBakeModelUrl || !faceBakeFaceDataUrl) {
+    if (!isIdentityCurrent()) return
+
+    if (!faceBakeRequestKey || !faceBakeTaskId || !faceBakeFaceDataUrl) {
       lastFaceBakeKeyRef.current = null
       setFaceBake((current) => {
         if (current.status === "idle" && !current.modelUrl && !current.error) {
@@ -499,12 +489,12 @@ export function LiveBodyScanPanel({
     }
 
     const requestKey = faceBakeRequestKey
-    const modelUrl = faceBakeModelUrl
+    const taskId = faceBakeTaskId
     const faceImageDataUrl = faceBakeFaceDataUrl
-    const modelMetadata = task?.metadata
+    const modelMetadata = faceBakeMetadata
 
     lastFaceBakeKeyRef.current = faceBakeRequestKey
-    let cancelled = false
+    const controller = new AbortController()
 
     setFaceBake((current) => {
       revokeObjectUrl(current.modelUrl)
@@ -516,13 +506,12 @@ export function LiveBodyScanPanel({
 
     void (async () => {
       try {
-        const bakedModelBlob = await requestFaceBakedBodyModel({
-          modelUrl,
-          faceImageDataUrl,
-          modelMetadata,
-        })
+        const bakedModelBlob = await requestFaceBakedBodyModel(
+          { taskId, faceImageDataUrl, modelMetadata },
+          { signal: controller.signal, isCurrent: isIdentityCurrent }
+        )
 
-        if (cancelled) return
+        if (controller.signal.aborted || !isIdentityCurrent()) return
 
         const bakedModelUrl = URL.createObjectURL(bakedModelBlob)
         setFaceBake((current) => {
@@ -539,7 +528,7 @@ export function LiveBodyScanPanel({
           description: "Your derived body model now includes the baked face texture.",
         })
       } catch (error) {
-        if (cancelled) return
+        if (controller.signal.aborted || !isIdentityCurrent()) return
 
         setFaceBake((current) => ({
           status: "failed",
@@ -551,12 +540,12 @@ export function LiveBodyScanPanel({
     })()
 
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [faceBakeFaceDataUrl, faceBakeModelUrl, faceBakeRequestKey])
+  }, [faceBakeFaceDataUrl, faceBakeMetadata, faceBakeRequestKey, faceBakeTaskId, isIdentityCurrent])
 
   const openUploadPicker = (view: UploadSlot) => {
-    if (isBusy) return
+    if (isBusy || !isIdentityCurrent()) return
     setPendingUploadSlot(view)
     fileInputRef.current?.click()
   }
@@ -564,11 +553,22 @@ export function LiveBodyScanPanel({
   const handleFileSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     event.target.value = ""
-    if (!file) return
+    if (!file || !isIdentityCurrent()) return
+
+    const validation = validateImageFileForUpload(file)
+    if (!validation.ok) {
+      toast({
+        title: "Invalid image",
+        description: validation.error,
+      })
+      return
+    }
 
     try {
       setIsUploading(true)
       const dataUrl = await fileToDataUrl(file)
+      if (!isIdentityCurrent()) return
+
       const shouldResetTask = shouldResetGeneratedModel(pendingUploadSlot)
       setCaptures((current) => ({
         ...current,
@@ -583,19 +583,24 @@ export function LiveBodyScanPanel({
         setPollAttempt(0)
       }
     } catch (error) {
+      if (!isIdentityCurrent()) return
       toast({
         title: "Upload failed",
         description: error instanceof Error ? error.message : "Could not read the selected image.",
       })
     } finally {
-      setIsUploading(false)
+      if (isIdentityCurrent()) setIsUploading(false)
     }
   }
 
   const handleLiveCapture = async (view: CaptureView) => {
+    if (!isIdentityCurrent()) return
+
     try {
       setIsCapturingLive(true)
       const dataUrl = await captureLiveImage(view)
+      if (!isIdentityCurrent()) return
+
       setCaptures((current) => ({
         ...current,
         [view]: {
@@ -611,17 +616,18 @@ export function LiveBodyScanPanel({
         description: "Gemini can keep guiding the next pose while this reference is saved.",
       })
     } catch (error) {
+      if (!isIdentityCurrent()) return
       toast({
         title: "Live capture failed",
         description: error instanceof Error ? error.message : "Could not capture the current frame.",
       })
     } finally {
-      setIsCapturingLive(false)
+      if (isIdentityCurrent()) setIsCapturingLive(false)
     }
   }
 
   const clearCapture = (view: UploadSlot) => {
-    if (isBusy) return
+    if (isBusy || !isIdentityCurrent()) return
     setCaptures((current) => ({ ...current, [view]: undefined }))
     if (shouldResetGeneratedModel(view)) {
       setTask(null)
@@ -629,7 +635,27 @@ export function LiveBodyScanPanel({
     }
   }
 
+  const clearAllScanData = () => {
+    if (isBusy || !isIdentityCurrent()) return
+    setCaptures({})
+    setTask(null)
+    setPollAttempt(0)
+    lastFaceBakeKeyRef.current = null
+    setFaceBake((current) => {
+      revokeObjectUrl(current.modelUrl)
+      return { status: "idle" }
+    })
+    safeRemoveStorageItem(captureStorageKey)
+    safeRemoveStorageItem(taskStorageKey)
+    toast({
+      title: "Live scan media cleared",
+      description: "Removed saved live body scan photos and task state from this browser.",
+    })
+  }
+
   const handleFaceCameraSaved = (capture: FaceCameraCaptureValue) => {
+    if (!isIdentityCurrent()) return
+
     setCaptures((current) => ({
       ...current,
       face: {
@@ -646,47 +672,34 @@ export function LiveBodyScanPanel({
   }
 
   const refreshTask = async () => {
-    if (!task?.taskId || task.status === "ready" || task.taskId.startsWith("failed-")) return
-
-    try {
-      const response = await fetch(`/api/body-scan/model?taskId=${encodeURIComponent(task.taskId)}`, {
-        cache: "no-store",
+    if (!isIdentityCurrent() || !task?.taskId || task.status === "ready" || task.taskId.startsWith("failed-")) return
+    if (!user) {
+      toast({
+        title: "Sign in required",
+        description: "Sign in to check the status of your 3D body scan task.",
       })
-      const payload = (await response.json()) as BodyScanTaskPayload
-      if (!response.ok) {
-        throw new Error(payload.error ?? "Could not refresh the body scan status.")
-      }
+      return
+    }
 
-      setTask((current) =>
-        current
-          ? {
-              ...current,
-              provider: payload.provider ?? current.provider,
-              status: normalizeTaskStatus(payload.status),
-              modelUrl: payload.modelUrl,
-              thumbnailUrl: payload.thumbnailUrl,
-              previewUrl: payload.previewUrl,
-              metadata: payload.metadata,
-              extraAssetUrls: payload.extraAssetUrls,
-              error: payload.error,
-            }
-          : current
-      )
+    const { taskId } = task
+    try {
+      const result = await fetchModelTask("fal", taskId)
+      if (!isIdentityCurrent()) return
+
+      setTask((current) => mergeBodyScanTask(current, taskId, result))
       setPollAttempt((current) => current + 1)
     } catch (error) {
-      setTask((current) =>
-        current
-          ? {
-              ...current,
-              status: "failed",
-              error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
-            }
-          : current
-      )
+      if (!isIdentityCurrent()) return
+      setTask((current) => mergeBodyScanTask(current, taskId, {
+        status: "failed",
+        error: error instanceof Error ? error.message : "Could not refresh the body scan status.",
+      }))
     }
   }
 
   const submitBodyScan = async () => {
+    if (!isIdentityCurrent()) return
+
     if (!captures.front) {
       toast({
         title: "Front view required",
@@ -695,11 +708,21 @@ export function LiveBodyScanPanel({
       return
     }
 
+    if (!user) {
+      toast({
+        title: "Sign in required",
+        description: isFirebaseConfigured
+          ? "Sign in with Google before starting 3D avatar generation."
+          : "3D avatar generation requires Firebase sign-in and provider configuration.",
+      })
+      return
+    }
+
     try {
       setIsSubmitting(true)
       setPollAttempt(0)
 
-      const response = await fetch("/api/body-scan/model", {
+      const response = await authenticatedFetch("/api/body-scan/model", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -712,8 +735,16 @@ export function LiveBodyScanPanel({
         }),
       })
 
-      const payload = (await response.json()) as BodyScanTaskPayload
-      if (!response.ok || !payload.taskId) {
+      if (!response.ok) {
+        throw await parseProviderApiError(response, "Could not start the body scan job.", {
+          feature: "3D body scan",
+        })
+      }
+
+      const payload = (await readJsonSafe<BodyScanTaskPayload>(response)) ?? {}
+      if (!isIdentityCurrent()) return
+
+      if (!payload.taskId) {
         throw new Error(payload.error ?? "Could not start the body scan job.")
       }
 
@@ -732,13 +763,16 @@ export function LiveBodyScanPanel({
             : "The current FAL model uses the front view. The side capture is kept for later review and future upgrades.",
       })
     } catch (error) {
-      setTask({
+      if (!isIdentityCurrent()) return
+      const message = error instanceof Error ? error.message : "Failed to start the body scan job."
+      toast({ title: "3D generation unavailable", description: message })
+      setTask((current) => current?.modelUrl ? current : {
         taskId: `failed-${Date.now()}`,
         status: "failed",
-        error: error instanceof Error ? error.message : "Failed to start the body scan job.",
+        error: message,
       })
     } finally {
-      setIsSubmitting(false)
+      if (isIdentityCurrent()) setIsSubmitting(false)
     }
   }
 
@@ -838,6 +872,31 @@ export function LiveBodyScanPanel({
             />
           </div>
 
+          {authReady && !user ? (
+            <Alert>
+              <AlertCircle />
+              <AlertTitle>{isFirebaseConfigured ? "Sign in required for 3D generation" : "Local mode active"}</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {isFirebaseConfigured
+                    ? "Stage or upload photos locally, then sign in with Google to generate a 3D avatar or bake a face texture."
+                    : "Firebase auth is not configured locally. You can stage photos locally; 3D avatar generation requires sign-in and provider credentials."}
+                </span>
+                {isFirebaseConfigured ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={isSyncing}
+                    onClick={() => void signInWithGoogle()}
+                  >
+                    Sign in with Google
+                  </Button>
+                ) : null}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
           {!isLive ? (
             <Alert>
               <AlertCircle />
@@ -859,7 +918,24 @@ export function LiveBodyScanPanel({
                 Refresh
               </Button>
             ) : null}
+            {captures.front || captures.side || captures.render || captures.face || task ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="gap-1.5"
+                onClick={clearAllScanData}
+                disabled={isBusy}
+              >
+                <RotateCcw className="size-3.5" />
+                Clear scan data
+              </Button>
+            ) : null}
           </div>
+
+          <p className="text-xs leading-5 text-muted-foreground">
+            Privacy: live body scan photos stay in this browser until cleared here or in Settings. They are sent to
+            authenticated 3D generation and face-bake endpoints only when you are signed in.
+          </p>
         </CardContent>
       </Card>
 
@@ -904,13 +980,15 @@ export function LiveBodyScanPanel({
           </div>
           <p className="text-xs text-muted-foreground">
             {captures.face
-              ? faceBake.status === "processing"
-                ? "Baking a derived GLB with the captured face texture onto the head region."
-                : faceBake.status === "ready"
-                  ? "The preview is using a derived GLB with the baked face texture."
-                  : faceBake.status === "failed"
-                    ? faceBake.error ?? "Could not derive a face-textured GLB from this model."
-                    : "A face source is attached. The app will derive a face-textured GLB once the body model is ready."
+              ? !user
+                ? "Face texture baking requires sign-in. Previously generated models still preview locally."
+                : faceBake.status === "processing"
+                  ? "Baking a derived GLB with the captured face texture onto the head region."
+                  : faceBake.status === "ready"
+                    ? "The preview is using a derived GLB with the baked face texture."
+                    : faceBake.status === "failed"
+                      ? faceBake.error ?? "Could not derive a face-textured GLB from this model."
+                      : "A face source is attached. The app will derive a face-textured GLB once the body model is ready."
               : "Capture your face with the camera, or upload a straight-on headshot, to derive a face-textured GLB."}
           </p>
 
@@ -959,7 +1037,9 @@ export function LiveBodyScanPanel({
                         : faceBake.status === "failed"
                           ? "Failed"
                           : captures.face
-                            ? "Waiting for model"
+                            ? user
+                              ? "Waiting for model"
+                              : "Sign in required"
                             : "Not requested"}
                   </span>
                 </div>

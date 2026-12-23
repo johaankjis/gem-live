@@ -22,6 +22,7 @@ import {
   type OutfitRecommendation,
 } from "@/lib/wardrobe-intelligence"
 import { toast } from "@/hooks/use-toast"
+import { authenticatedFetch, readJsonSafe } from "@/lib/client/api-auth"
 
 const occasions = ["Casual", "Business Casual", "Formal", "Date Night", "Gym"]
 
@@ -37,6 +38,7 @@ export function DashboardContent() {
     user,
     signInWithGoogle,
     authReady,
+    storageHydrated,
     isSyncing,
     isFirebaseConfigured,
   } = useClosetCopilot()
@@ -45,6 +47,7 @@ export function DashboardContent() {
   const [refreshTick, setRefreshTick] = useState(0)
   const [apiRecommendations, setApiRecommendations] = useState<OutfitRecommendation[] | null>(null)
   const [isLoadingRecommendations, setIsLoadingRecommendations] = useState(false)
+  const [apiNotice, setApiNotice] = useState<string | null>(null)
 
   const localRecommendations = useMemo(
     () =>
@@ -57,24 +60,34 @@ export function DashboardContent() {
     [items, selectedOccasion, weather, refreshTick]
   )
   const recommendations =
-    apiRecommendations && apiRecommendations.length > 0
-      ? apiRecommendations
-      : localRecommendations
+    items.length === 0
+      ? []
+      : user && apiRecommendations && apiRecommendations.length > 0
+        ? apiRecommendations
+        : localRecommendations
+  const recommendationNotice = user ? apiNotice : "Using local recommendation engine while signed out."
 
   useEffect(() => {
+    if (!user || !storageHydrated || items.length === 0) return
+
     let ignore = false
     const controller = new AbortController()
 
     const fetchRecommendations = async () => {
       setIsLoadingRecommendations(true)
       try {
-        const response = await fetch("/api/recommend", {
+        const response = await authenticatedFetch("/api/recommend", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            items,
+            items: items.map((item) => ({
+              ...item,
+              image: "",
+              sourceImage: undefined,
+              model3d: undefined,
+            })),
             occasion: selectedOccasion,
             weather,
             variation: refreshTick,
@@ -83,29 +96,50 @@ export function DashboardContent() {
           signal: controller.signal,
         })
 
-        const payload = (await response.json()) as {
+        const payload = await readJsonSafe<{
           recommendations?: OutfitRecommendation[]
-        }
+          error?: string
+        }>(response)
 
-        if (!ignore && response.ok && Array.isArray(payload.recommendations)) {
-          setApiRecommendations(payload.recommendations)
+        if (!ignore && response.ok && Array.isArray(payload?.recommendations)) {
+          const itemsById = new Map(items.map((item) => [item.id, item]))
+          setApiRecommendations(payload.recommendations.map((recommendation) => ({
+            ...recommendation,
+            items: recommendation.items.map((entry) => ({
+              ...entry,
+              item: itemsById.get(entry.item.id) ?? entry.item,
+            })),
+          })))
+          setApiNotice(null)
         } else if (!ignore) {
           setApiRecommendations(null)
+          if (response.status === 429) {
+            setApiNotice("AI recommendation quota reached. Showing local wardrobe pairings.")
+          } else if (response.status === 503) {
+            setApiNotice("Cloud AI recommendations are unavailable. Showing local wardrobe pairings.")
+          } else if (response.status === 401) {
+            setApiNotice("Sign in for AI-tuned recommendations. Showing local wardrobe pairings.")
+          } else {
+            setApiNotice("Showing local wardrobe pairings.")
+          }
         }
       } catch {
-        if (!ignore) setApiRecommendations(null)
+        if (!ignore) {
+          setApiRecommendations(null)
+          setApiNotice("Showing local wardrobe pairings.")
+        }
       } finally {
         if (!ignore) setIsLoadingRecommendations(false)
       }
     }
 
-    fetchRecommendations()
+    void fetchRecommendations()
 
     return () => {
       ignore = true
       controller.abort()
     }
-  }, [items, selectedOccasion, weather, refreshTick])
+  }, [items, selectedOccasion, weather, refreshTick, storageHydrated, user])
 
   const handleSaveOutfit = (recommendation: OutfitRecommendation) => {
     const saved = saveRecommendation(recommendation, selectedOccasion)
@@ -153,28 +187,36 @@ export function DashboardContent() {
             <Card className="border-dashed bg-secondary/20">
               <CardContent className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="space-y-1">
-                  <p className="font-medium">Log in to sync your wardrobe and generate 3D items</p>
+                  <p className="font-medium">
+                    {isFirebaseConfigured
+                      ? "Log in to sync your wardrobe and generate 3D items"
+                      : "Running in local mode"}
+                  </p>
                   <p className="text-sm text-muted-foreground">
-                    Continue with Google to save your closet across devices and enable Tripo uploads.
+                    {isFirebaseConfigured
+                      ? "Continue with Google to save your closet across devices and enable cloud AI and 3D features. Local closet tracking and outfit pairings work signed out."
+                      : "Firebase is not configured in this environment. Local wardrobe tracking, scanning drafts, and deterministic outfit pairings remain available on this device."}
                   </p>
                 </div>
-                <div className="flex gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={handleSignIn}
-                    disabled={!authReady || isSyncing || !isFirebaseConfigured}
-                  >
-                    Log in
-                  </Button>
-                  <Button
-                    type="button"
-                    onClick={handleSignIn}
-                    disabled={!authReady || isSyncing || !isFirebaseConfigured}
-                  >
-                    Get started
-                  </Button>
-                </div>
+                {isFirebaseConfigured ? (
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={handleSignIn}
+                      disabled={!authReady || isSyncing}
+                    >
+                      Log in
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={handleSignIn}
+                      disabled={!authReady || isSyncing}
+                    >
+                      Get started
+                    </Button>
+                  </div>
+                ) : null}
               </CardContent>
             </Card>
           )}
@@ -262,28 +304,43 @@ export function DashboardContent() {
 
           {/* Outfit Recommendations */}
           <div className="space-y-3">
-            <h2 className="text-lg font-semibold tracking-tight">Recommended for Today</h2>
-            {isLoadingRecommendations && (
-              <p className="text-xs text-muted-foreground">Refreshing recommendations...</p>
-            )}
-            {recommendations.length > 0 ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {recommendations.map((recommendation) => (
-                  <OutfitRecommendationCard
-                    key={recommendation.id}
-                    recommendation={recommendation}
-                    onSave={() => handleSaveOutfit(recommendation)}
-                    onWear={() => handleWearOutfit(recommendation)}
-                    onSwap={() => setRefreshTick((prev) => prev + 1)}
-                  />
-                ))}
-              </div>
-            ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold tracking-tight">Recommended for Today</h2>
+              {recommendationNotice && recommendations.length > 0 ? (
+                <p className="text-xs text-muted-foreground">{recommendationNotice}</p>
+              ) : null}
+            </div>
+            {!storageHydrated ? (
               <Card className="border-dashed">
                 <CardContent className="py-8 text-sm text-muted-foreground text-center">
-                  Add more tops, bottoms, and shoes to unlock outfit recommendations.
+                  Loading your wardrobe...
                 </CardContent>
               </Card>
+            ) : (
+              <>
+                {user && isLoadingRecommendations && items.length > 0 && (
+                  <p className="text-xs text-muted-foreground">Refreshing recommendations...</p>
+                )}
+                {recommendations.length > 0 ? (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {recommendations.map((recommendation) => (
+                      <OutfitRecommendationCard
+                        key={recommendation.id}
+                        recommendation={recommendation}
+                        onSave={() => handleSaveOutfit(recommendation)}
+                        onWear={() => handleWearOutfit(recommendation)}
+                        onSwap={() => setRefreshTick((prev) => prev + 1)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <Card className="border-dashed">
+                    <CardContent className="py-8 text-sm text-muted-foreground text-center">
+                      Add more tops, bottoms, and shoes to unlock outfit recommendations.
+                    </CardContent>
+                  </Card>
+                )}
+              </>
             )}
           </div>
 

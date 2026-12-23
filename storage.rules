@@ -1,0 +1,35 @@
+rules_version = '2';
+
+// Browser clients may use only wardrobe-source-images/{uid}/{itemId}.jpg.
+// Everything else is denied, including the legacy flat
+// wardrobe-source-images/{itemId}.jpg objects, which have no verified owner.
+service firebase.storage {
+  match /b/{bucket}/o {
+    function ownsSourceImage(uid, fileName) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && fileName.matches('^[A-Za-z0-9_-]{1,128}[.]jpg$');
+    }
+
+    // Declared metadata only. Rules cannot inspect the uploaded bytes.
+    function isBoundedJpeg() {
+      return request.resource.contentType == 'image/jpeg'
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    match /wardrobe-source-images/{uid}/{fileName} {
+      allow get: if ownsSourceImage(uid, fileName);
+
+      // Overwrites and metadata changes must meet the same limits as new files.
+      allow create, update: if ownsSourceImage(uid, fileName) && isBoundedJpeg();
+
+      // A delete has no request.resource, so it must not depend on isBoundedJpeg().
+      allow delete: if ownsSourceImage(uid, fileName);
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

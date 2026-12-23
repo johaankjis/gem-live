@@ -1,8 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
 import { Loader2, RefreshCw, Trash2 } from "lucide-react"
-import { useClosetCopilot } from "@/components/providers/closet-copilot-provider"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
@@ -16,15 +14,7 @@ import {
 import type { ClothingItem, ClothingModel3d } from "@/lib/data"
 import { NativeModelViewer } from "./native-model-viewer"
 
-function normalizeModelStatus(status?: string): ClothingModel3d["status"] {
-  const normalized = status?.trim().toLowerCase()
-  if (!normalized) return "processing"
-  if (["queued", "pending", "submitted"].includes(normalized)) return "queued"
-  if (["running", "processing", "in_progress", "executing"].includes(normalized)) return "processing"
-  if (["success", "succeeded", "done", "completed", "ready"].includes(normalized)) return "ready"
-  if (["failed", "error", "cancelled", "canceled", "blocked"].includes(normalized)) return "failed"
-  return "processing"
-}
+import { useGarmentModelRefresh } from "./use-garment-model-refresh"
 
 function modelStatusLabel(status?: ClothingModel3d["status"]) {
   if (!status || status === "not_requested") return "Not requested"
@@ -46,79 +36,17 @@ export function ItemDetailDrawer({
   onRemove: (itemId: string) => void
   onClose: () => void
 }) {
-  const { updateItem } = useClosetCopilot()
-  const [isRefreshingModel, setIsRefreshingModel] = useState(false)
-  const [refreshedTaskKey, setRefreshedTaskKey] = useState<string | null>(null)
-  const taskKey = item?.model3d?.provider === "tripo" && item.model3d.taskId ? `${item.id}:${item.model3d.taskId}` : null
-  const canRenderInteractiveModel =
-    item?.model3d?.status === "ready" &&
-    Boolean(item.model3d.modelUrl) &&
-    (!taskKey || refreshedTaskKey === taskKey)
-
-  const refreshModelStatus = async () => {
-    if (!item?.model3d?.taskId) return
-
-    try {
-      setIsRefreshingModel(true)
-      const response = await fetch(`/api/wardrobe/model?taskId=${encodeURIComponent(item.model3d.taskId)}`, {
-        cache: "no-store",
-      })
-      const payload = (await response.json()) as {
-        error?: string
-        provider?: ClothingModel3d["provider"]
-        status?: string
-        modelUrl?: string
-        thumbnailUrl?: string
-        previewUrl?: string
-      }
-
-      if (!response.ok) {
-        throw new Error(payload.error ?? "Could not refresh the 3D model status.")
-      }
-
-      const status = normalizeModelStatus(payload.status)
-      updateItem(item.id, {
-        model3d: {
-          provider: payload.provider ?? item.model3d.provider,
-          status,
-          taskId: item.model3d.taskId,
-          modelUrl: payload.modelUrl,
-          thumbnailUrl: payload.thumbnailUrl,
-          previewUrl: payload.previewUrl,
-          completedAt: status === "ready" ? new Date().toISOString() : item.model3d.completedAt,
-        },
-      })
-      if (item.model3d.provider === "tripo") {
-        setRefreshedTaskKey(`${item.id}:${item.model3d.taskId}`)
-      }
-    } catch (error) {
-      updateItem(item.id, {
-        model3d: {
-          provider: item.model3d.provider,
-          status: "failed",
-          taskId: item.model3d.taskId,
-          error: error instanceof Error ? error.message : "Could not refresh the 3D model status.",
-        },
-      })
-    } finally {
-      setIsRefreshingModel(false)
-    }
-  }
-
-  useEffect(() => {
-    setRefreshedTaskKey(null)
-  }, [taskKey])
-
-  useEffect(() => {
-    if (!open) return
-    if (!item?.model3d?.taskId) return
-    if (item.model3d.provider !== "tripo") return
-    if (isRefreshingModel) return
-
-    void refreshModelStatus()
-  }, [open, item?.id, item?.model3d?.provider, item?.model3d?.taskId])
+  const {
+    canRefresh,
+    canRenderInteractiveModel,
+    isRefreshingModel,
+    refreshError,
+    refreshModelStatus,
+  } = useGarmentModelRefresh(item, open)
 
   if (!item) return null
+
+  const model = item.model3d
 
   return (
     <Sheet open={open} onOpenChange={onClose}>
@@ -130,11 +58,11 @@ export function ItemDetailDrawer({
 
         <div className="space-y-6 p-4">
           <div className="aspect-square overflow-hidden rounded-xl bg-secondary/60">
-            {canRenderInteractiveModel ? (
+            {canRenderInteractiveModel && model?.status === "ready" && model.modelUrl ? (
               <NativeModelViewer
-                src={item.model3d.modelUrl}
+                src={model.modelUrl}
                 alt={`${item.name} 3D model`}
-                poster={item.model3d.thumbnailUrl ?? item.image}
+                poster={model.thumbnailUrl ?? item.image}
                 className="relative h-full w-full"
               />
             ) : item.image ? (
@@ -153,11 +81,11 @@ export function ItemDetailDrawer({
                 {modelStatusLabel(item.model3d?.status)}
               </Badge>
             </div>
-            {item.model3d?.error ? (
-              <p className="text-sm text-muted-foreground">{item.model3d.error}</p>
+            {refreshError ? (
+              <p role="status" className="text-sm text-muted-foreground">{refreshError}</p>
             ) : null}
             <div className="flex flex-wrap gap-2">
-              {item.model3d?.taskId ? (
+              {canRefresh ? (
                 <Button
                   type="button"
                   variant="outline"

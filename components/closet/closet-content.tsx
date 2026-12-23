@@ -1,7 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
-import { Search, ScanLine, SlidersHorizontal } from "lucide-react"
+import { useMemo, useState } from "react"
+import Link from "next/link"
+import { useHydrated } from "@/hooks/use-hydrated"
+import { Loader2, Search, ScanLine, SlidersHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -22,8 +24,8 @@ import { useClosetCopilot } from "@/components/providers/closet-copilot-provider
 const seasons = ["All Seasons", "Summer", "Winter"]
 
 export function ClosetContent() {
-  const { items, removeItem } = useClosetCopilot()
-  const [mounted, setMounted] = useState(false)
+  const { items, removeItem, storageHydrated } = useClosetCopilot()
+  const mounted = useHydrated()
   const [search, setSearch] = useState("")
   const [category, setCategory] = useState("All")
   const [season, setSeason] = useState("All Seasons")
@@ -31,10 +33,6 @@ export function ClosetContent() {
   const [selectedItemId, setSelectedItemId] = useState<string | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const isMobile = useIsMobile()
-
-  useEffect(() => {
-    setMounted(true)
-  }, [])
 
   const categories = useMemo(() => {
     const values = new Set<string>(DEFAULT_CLOTHING_CATEGORIES)
@@ -62,30 +60,21 @@ export function ClosetContent() {
   const hasActiveFilters = search.trim().length > 0 || category !== "All" || season !== "All Seasons"
   const selectedItem = filtered.find((item) => item.id === selectedItemId) ?? filtered[0] ?? null
 
-  useEffect(() => {
-    if (!selectedItem) {
-      setSelectedItemId(null)
-      return
-    }
-
-    if (selectedItem.id !== selectedItemId) {
-      setSelectedItemId(selectedItem.id)
-    }
-  }, [selectedItem, selectedItemId])
-
   return (
     <div className="p-4 md:p-6 lg:p-8 space-y-5">
       <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Closet</h1>
-          <p className="text-sm text-muted-foreground">{items.length} items in your wardrobe</p>
+          <p className="text-sm text-muted-foreground">
+            {storageHydrated ? `${items.length} items in your wardrobe` : "Loading your wardrobe..."}
+          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button size="sm" className="gap-1.5" asChild>
-            <a href="/scan">
+            <Link href="/scan">
               <ScanLine className="size-3.5" />
               Scan to Add
-            </a>
+            </Link>
           </Button>
         </div>
       </div>
@@ -167,7 +156,12 @@ export function ClosetContent() {
 
       <div className="xl:grid xl:grid-cols-[minmax(0,1.55fr)_minmax(380px,0.95fr)] xl:items-start xl:gap-6">
         <div>
-          {filtered.length > 0 ? (
+          {!storageHydrated ? (
+            <div className="flex flex-col items-center justify-center py-16 text-center text-muted-foreground">
+              <Loader2 className="mb-3 size-6 animate-spin" />
+              <p className="text-sm">Loading your closet...</p>
+            </div>
+          ) : filtered.length > 0 ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
               {filtered.map((item) => (
                 <ClothingItemCard

@@ -7,6 +7,11 @@ import {
   type LiveServerMessage,
   type Session,
 } from "@google/genai"
+import {
+  authenticatedFetch,
+  parseProviderApiError,
+  readJsonSafe,
+} from "@/lib/client/api-auth"
 
 type RealtimeMediaChunk = {
   mimeType: string
@@ -225,19 +230,40 @@ class GeminiLiveSessionAdapter implements GeminiLiveSession {
   }
 }
 
-async function createLiveToken() {
-  const response = await fetch("/api/gemini/live-token", {
-    method: "POST",
-    cache: "no-store",
-  })
+export async function createLiveToken(options?: {
+  fetchImpl?: typeof fetch
+  getToken?: () => Promise<string | null>
+}) {
+  const response = await authenticatedFetch(
+    "/api/gemini/live-token",
+    {
+      method: "POST",
+      cache: "no-store",
+    },
+    {
+      fetchImpl: options?.fetchImpl,
+      getToken: options?.getToken,
+    }
+  )
 
-  const payload = (await response.json()) as {
-    token?: string
-    error?: string
+  if (!response.ok) {
+    throw await parseProviderApiError(
+      response,
+      "Failed to create a Gemini Live token.",
+      {
+        feature: "Gemini Live",
+        resource: "live-token",
+      }
+    )
   }
 
-  if (!response.ok || !payload.token) {
-    throw new Error(payload.error ?? "Failed to create a Gemini Live token.")
+  const payload = await readJsonSafe<{
+    token?: string
+    error?: string
+  }>(response)
+
+  if (!payload?.token) {
+    throw new Error(payload?.error ?? "Failed to create a Gemini Live token.")
   }
 
   return payload.token
